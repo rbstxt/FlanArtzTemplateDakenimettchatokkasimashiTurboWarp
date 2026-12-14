@@ -3,6 +3,7 @@
 const {IRGenerator} = require('./irgen');
 const {IROptimizer} = require('./iroptimizer');
 const JSGenerator = require('./jsgen');
+const {applyKernel} = require('./kernels');
 
 const compile = (/** @type {import("../engine/thread")} */ thread) => {
     const irGenerator = new IRGenerator(thread);
@@ -20,7 +21,7 @@ const compile = (/** @type {import("../engine/thread")} */ thread) => {
         }
 
         const compiler = new JSGenerator(script, ir, target);
-        const result = compiler.compile();
+        const result = applyKernel(irGenerator.blocks, script, compiler.compile());
         script.cachedCompileResult = result;
         return result;
     };

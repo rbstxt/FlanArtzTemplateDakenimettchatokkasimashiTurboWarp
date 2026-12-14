@@ -11,6 +11,7 @@ const Rectangle = require('./Rectangle');
 const PenSkin = require('./PenSkin');
 const RenderConstants = require('./RenderConstants');
 const ShaderManager = require('./ShaderManager');
+const StampGrid = require('./StampGrid');
 const SVGSkin = require('./SVGSkin');
 const TextBubbleSkin = require('./TextBubbleSkin');
 const EffectTransform = require('./EffectTransform');
@@ -248,6 +249,11 @@ class RenderWebGL extends EventEmitter {
         this._penSkinId = null;
 
         this.useHighQualityRender = false;
+
+        // penStamp をまとめて描く仕組み。StampGrid.js を参照。
+        this._stampGrid = new StampGrid(this);
+        /** @type {?Array<object>} captureStamps の実行中だけ配列になる */
+        this._capturedStamps = null;
 
         this.offscreenTouching = false;
 
@@ -1940,6 +1946,16 @@ class RenderWebGL extends EventEmitter {
         }
 
         const bounds = stampDrawable.getFastBounds();
+
+        if (this._capturedStamps !== null) {
+            if (bounds.width !== 0 && bounds.height !== 0) {
+                this._capturedStamps.push(
+                    StampGrid.describe(stampDrawable, this._allSkins[penSkinID].renderQuality)
+                );
+            }
+            return;
+        }
+
         // Ideally we wouldn't need to check offscreenTouching at all here, but the camera extensions
         // do too many crazy things to risk changing this control flow.
         if (!this.offscreenTouching) {
@@ -1989,6 +2005,44 @@ class RenderWebGL extends EventEmitter {
         });
         skin._silhouetteDirty = true;
         this.dirty = true;
+    }
+
+    /**
+     * penStampGrid が使える環境か。
+     * @returns {boolean} 使えるなら true
+     */
+    canStampGrid () {
+        return this._stampGrid.supported;
+    }
+
+    /**
+     * 関数の実行中に呼ばれた penStamp を、描かずに記録する。
+     * @param {function} fn 実行する関数
+     * @returns {Array<object>} 記録。大きさが0のスタンプは含まない
+     */
+    captureStamps (fn) {
+        const previous = this._capturedStamps;
+        const captured = this._capturedStamps = [];
+        try {
+            fn();
+        } finally {
+            this._capturedStamps = previous;
+        }
+        return captured;
+    }
+
+    /**
+     * 格子状に並んだスタンプを、1枚ずつ penStamp したときと同じ画素になるようにまとめて描く。
+     * @param {int} penSkinID ペンレイヤーのスキンID
+     * @param {object} grid 描く内容。StampGrid#draw を参照
+     * @returns {boolean} 描けたか。false なら何も変更していない
+     */
+    penStampGrid (penSkinID, grid) {
+        const skin = /** @type {PenSkin} */ this._allSkins[penSkinID];
+        if (!this._stampGrid.supported || !this._stampGrid.draw(skin, grid)) return false;
+        skin._silhouetteDirty = true;
+        this.dirty = true;
+        return true;
     }
 
     /* ******
