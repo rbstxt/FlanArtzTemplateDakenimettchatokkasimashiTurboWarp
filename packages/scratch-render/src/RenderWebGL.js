@@ -11,6 +11,7 @@ const Rectangle = require('./Rectangle');
 const PenSkin = require('./PenSkin');
 const RenderConstants = require('./RenderConstants');
 const ShaderManager = require('./ShaderManager');
+const OpaqueRegions = require('./OpaqueRegions');
 const StampGrid = require('./StampGrid');
 const SVGSkin = require('./SVGSkin');
 const TextBubbleSkin = require('./TextBubbleSkin');
@@ -86,6 +87,9 @@ const colorMatches = (a, b, offset) => (
 
 /** scheduleSkinWarmUp で先に作るテクスチャの合計の上限 (1画素4バイト) */
 const WARM_UP_PIXEL_LIMIT = 32 * 1024 * 1024;
+
+/** 先に準備するスキンの数の上限。超えた分は必要になったときに準備する */
+const WARM_UP_SKIN_LIMIT = 400;
 
 /**
  * Sprite Fencing - The number of pixels a sprite is required to leave remaining
@@ -1992,12 +1996,13 @@ class RenderWebGL extends EventEmitter {
         bounds.top *= quality;
         bounds.bottom *= quality;
         bounds.snapToInt();
-        gl.viewport(
+        const viewport = [
             (this._nativeSize[0] * 0.5 * quality) + bounds.left,
             (this._nativeSize[1] * 0.5 * quality) - bounds.top,
             bounds.width,
             bounds.height
-        );
+        ];
+        gl.viewport(...viewport);
         const projection = twgl.m4.ortho(
             // TW: We have to convert the snapped "screen-space" back to "stage-space" for rendering.
             bounds.left / quality,
@@ -2012,10 +2017,39 @@ class RenderWebGL extends EventEmitter {
         this._drawThese([stampID], ShaderManager.DRAW_MODE.default, projection, {
             ignoreVisibility: true,
             framebufferWidth: this._nativeSize[0] * quality,
-            framebufferHeight: this._nativeSize[1] * quality
+            framebufferHeight: this._nativeSize[1] * quality,
+            scissors: this._findOpaqueRegions(stampDrawable, quality, viewport)
         });
         skin._silhouetteDirty = true;
         this.dirty = true;
+    }
+
+    /**
+     * @param {Drawable} drawable スタンプするもの
+     * @param {number} quality ペンの解像度の倍率
+     * @param {Array<number>} viewport スタンプが占める範囲
+     * @returns {?Array<Array<number>>} 塗る必要がある範囲。全体を塗るべきなら null
+     */
+    _findOpaqueRegions (drawable, quality, viewport) {
+        if (viewport[2] * viewport[3] < OpaqueRegions.MIN_AREA || !(drawable.skin instanceof SVGSkin)) return null;
+        const {fisheye} = ShaderManager.EFFECT_INFO;
+        const effects = drawable.enabledEffects;
+        for (const name of ShaderManager.EFFECTS) {
+            const {mask, shapeChanges} = ShaderManager.EFFECT_INFO[name];
+            if (shapeChanges && mask !== fisheye.mask && (effects & mask) !== 0) return null;
+        }
+        const regions = drawable.skin.getOpaqueRegions();
+        if (regions === null) return null;
+        const uniforms = drawable.getUniforms();
+        return regions.find(
+            uniforms.u_modelMatrix,
+            (effects & fisheye.mask) === 0 ? 1 : uniforms.u_fisheye,
+            drawable.skin.getTexelScale([drawable.scale[0] * quality, drawable.scale[1] * quality]),
+            quality,
+            this._nativeSize,
+            // gl.viewport と同じ丸め方にそろえる
+            viewport.map(Math.trunc)
+        );
     }
 
     /**
@@ -2045,19 +2079,31 @@ class RenderWebGL extends EventEmitter {
      */
     scheduleSkinWarmUp (skin) {
         if (typeof requestIdleCallback !== 'function') return;
+        if (this._skinsToWarmUp.size >= WARM_UP_SKIN_LIMIT) return;
         this._skinsToWarmUp.add(skin);
         if (this._skinsToWarmUp.size > 1) return;
-        const next = () => {
-            const [target] = this._skinsToWarmUp;
-            this._skinsToWarmUp.delete(target);
-            if (this._gl.isContextLost()) return;
-            const pixels = this._allSkins.reduce((sum, i) => sum + ((i && i.warmedPixels) || 0), 0);
-            if (this._allSkins[target.id] === target && pixels < WARM_UP_PIXEL_LIMIT) {
-                target.warmUp(100 * (this.useHighQualityRender ? this.canvas.width / this._nativeSize[0] : 1));
-            }
-            if (this._skinsToWarmUp.size > 0) requestIdleCallback(next, {timeout: 1000});
+        const next = deadline => {
+            do {
+                if (this._gl.isContextLost() || this._skinsToWarmUp.size === 0) {
+                    this._skinsToWarmUp.clear();
+                    return;
+                }
+                let [target] = this._skinsToWarmUp;
+                for (const i of this._skinsToWarmUp) {
+                    if (i.hasEmbeddedImage) {
+                        target = i;
+                        break;
+                    }
+                }
+                this._skinsToWarmUp.delete(target);
+                const pixels = this._allSkins.reduce((sum, i) => sum + ((i && i.warmedPixels) || 0), 0);
+                if (this._allSkins[target.id] === target && pixels < WARM_UP_PIXEL_LIMIT) {
+                    target.warmUp(100 * (this.useHighQualityRender ? this.canvas.width / this._nativeSize[0] : 1));
+                }
+            } while (deadline.timeRemaining() > 8);
+            if (this._skinsToWarmUp.size > 0) requestIdleCallback(next);
         };
-        requestIdleCallback(next, {timeout: 1000});
+        requestIdleCallback(next);
     }
 
     /**
@@ -2256,6 +2302,13 @@ class RenderWebGL extends EventEmitter {
             // Skip drawables with a skin that does not have a texture.
             if (!drawable.skin.getTexture(drawableScale)) continue;
 
+            // ゴーストが100%なら、描いても何も変わらない
+            if (
+                drawMode === ShaderManager.DRAW_MODE.default &&
+                (drawable.enabledEffects & ShaderManager.EFFECT_INFO.ghost.mask) !== 0 &&
+                drawable.getUniforms().u_ghost === 0 && !opts.extraUniforms && !('effectMask' in opts)
+            ) continue;
+
             const uniforms = {};
 
             let effectBits = drawable.enabledEffects;
@@ -2294,7 +2347,16 @@ class RenderWebGL extends EventEmitter {
             }
 
             twgl.setUniforms(currentShader, uniforms);
-            twgl.drawBufferInfo(gl, this._bufferInfo, gl.TRIANGLES);
+            if (opts.scissors) {
+                gl.enable(gl.SCISSOR_TEST);
+                for (const i of opts.scissors) {
+                    gl.scissor(i[0], i[1], i[2], i[3]);
+                    twgl.drawBufferInfo(gl, this._bufferInfo, gl.TRIANGLES);
+                }
+                gl.disable(gl.SCISSOR_TEST);
+            } else {
+                twgl.drawBufferInfo(gl, this._bufferInfo, gl.TRIANGLES);
+            }
         }
 
         this._regionId = null;

@@ -1,6 +1,7 @@
 const twgl = require('twgl.js');
 
 const Skin = require('./Skin');
+const OpaqueRegions = require('./OpaqueRegions');
 const {loadSvgString, serializeSvgToString} = require('@turbowarp/scratch-svg-renderer');
 const ShaderManager = require('./ShaderManager');
 
@@ -66,7 +67,36 @@ class SVGSkin extends Skin {
          * 画像を埋め込んでいて、最初に描くときに時間がかかるか。
          * @type {boolean}
          */
-        this.needsWarmUp = false;
+        this.hasEmbeddedImage = false;
+
+        this._supportsOpaqueRegions = false;
+        this._largeStamps = 0;
+        /** @type {?OpaqueRegions} */
+        this._opaqueRegions = null;
+    }
+
+    /**
+     * 大きなスタンプを描く前に呼ぶ。何度も描かれるコスチュームなら、色のある範囲を調べる表を用意する。
+     * @returns {?OpaqueRegions} 色のある範囲。使えない、またはまだ用意していなければ null
+     */
+    getOpaqueRegions () {
+        if (!this._supportsOpaqueRegions || !this._svgImageLoaded) return null;
+        if (this._opaqueRegions === null && ++this._largeStamps >= OpaqueRegions.MIN_STAMPS) {
+            this._createOpaqueRegions();
+        }
+        return this._opaqueRegions;
+    }
+
+    _createOpaqueRegions () {
+        this._opaqueRegions = new OpaqueRegions(this._svgImage, this._size[0], this._size[1]);
+    }
+
+    /**
+     * @param {Array<number>} scale - The scaling factors to be used, each in the [0,100] range.
+     * @returns {number} その倍率で使うテクスチャの、コスチュームの大きさに対する倍率
+     */
+    getTexelScale (scale) {
+        return Math.pow(2, this._levelFor(scale) - INDEX_OFFSET);
     }
 
     /**
@@ -219,12 +249,18 @@ class SVGSkin extends Skin {
     }
 
     /**
-     * 画像を埋め込んだSVGは最初に描くときのデコードが遅く、再生中だと数十ミリ秒止まる。
-     * 使いそうな大きさのMIPを先に作っておき、実際に使うときに createMIP と同じ扱いで引き渡す。
+     * 再生中に引っかかる原因になる処理を先に済ませる。
+     * 画像を埋め込んだSVGは最初に描くときのデコードが遅く、数十ミリ秒止まる。使いそうな大きさのMIPを
+     * 先に作っておき、実際に使うときに createMIP と同じ扱いで引き渡す。
+     * 単純な図形だけのSVGには、色のある範囲の表を用意する。
      * @param {number} scale 使いそうな倍率 (100 = 等倍)
      */
     warmUp (scale) {
         if (!this._svgImageLoaded) return;
+        if (this._supportsOpaqueRegions) {
+            if (this._opaqueRegions === null) this._createOpaqueRegions();
+            return;
+        }
         const level = this._levelFor([scale, scale]);
         if (this._warmMIP !== null && this._warmMIP.level === level) return;
         this._discardWarmMIP();
@@ -232,6 +268,11 @@ class SVGSkin extends Skin {
         const canvas = document.createElement('canvas');
         const texture = this._drawMIP(canvas, canvas.getContext('2d'), Math.pow(2, level - INDEX_OFFSET));
         if (texture !== null) this._warmMIP = {level, canvas, texture};
+    }
+
+    /** @type {boolean} warmUp で準備できるものが残っているか */
+    get needsWarmUp () {
+        return this.hasEmbeddedImage || (this._supportsOpaqueRegions && this._opaqueRegions === null);
     }
 
     /** @type {number} 用意したまま使われていないMIPの画素数 */
@@ -302,6 +343,8 @@ class SVGSkin extends Skin {
         this._scaledMIPs.forEach(oldMIP => this._renderer.gl.deleteTexture(oldMIP));
         this._scaledMIPs.length = 0;
         this._discardWarmMIP();
+        this._opaqueRegions = null;
+        this._largeStamps = 0;
         this._fullMIPPending = false;
         this._largestMIPScale = 0;
     }
@@ -355,7 +398,8 @@ class SVGSkin extends Skin {
             this._svgImageLoaded = true;
 
             this.emitWasAltered();
-            this.needsWarmUp = svgText.includes('<image');
+            this._supportsOpaqueRegions = OpaqueRegions.isSupportedSVG(svgText);
+            this.hasEmbeddedImage = svgText.includes('<image');
             if (this.needsWarmUp) this._renderer.scheduleSkinWarmUp(this);
         };
 

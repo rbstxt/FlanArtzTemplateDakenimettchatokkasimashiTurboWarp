@@ -20,6 +20,26 @@ const settings = {
     declined: 0
 };
 
+const WARM_UP_STEPS = 16;
+const warmedUp = new Set();
+
+/**
+ * ブラウザの手が空いたときに、カーネルの準備を少しずつ進める
+ * @param {object} kernel カーネル
+ */
+const scheduleWarmUp = kernel => {
+    if (!kernel.createWarmUp || warmedUp.has(kernel) || typeof requestIdleCallback !== 'function') return;
+    warmedUp.add(kernel);
+    let step = null;
+    let remaining = WARM_UP_STEPS;
+    const next = () => {
+        if (step === null) step = kernel.createWarmUp();
+        step();
+        if (--remaining > 0) requestIdleCallback(next);
+    };
+    requestIdleCallback(next);
+};
+
 const findVariable = (thread, {id}) => {
     const target = thread.target;
     if (Object.prototype.hasOwnProperty.call(target.variables, id)) return target.variables[id];
@@ -40,6 +60,7 @@ const applyKernel = (blocks, script, factory) => {
     const match = canonicalize(blocks, script.procedureCode);
     const kernel = match && registry.get(match.hash);
     if (!kernel) return factory;
+    if (settings.enabled) scheduleWarmUp(kernel);
 
     return thread => {
         const original = factory(thread);

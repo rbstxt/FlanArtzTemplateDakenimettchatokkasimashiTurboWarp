@@ -731,6 +731,40 @@ const draw = {
             }
             return true;
         };
+    },
+
+    /**
+     * 最初の数フレームだけ遅くならないように、架空の三角形を処理してJITコンパイルを済ませておく。
+     * プロジェクトの変数には触らない。
+     * @returns {function()} 数ミリ秒ずつ進める関数
+     */
+    createWarmUp () {
+        const list = value => ({value, _monitorUpToDate: false});
+        const [source, control, hue, saturation, brightness, depth] = Array.from({length: 6}, () => list([]));
+        const resolution = {value: '0.5'};
+        source.value = ['||warm up'];
+        for (let i = 0; i < 400; i++) {
+            const x = ((i * 37) % 400) - 200;
+            const y = ((i * 53) % 220) - 110;
+            const z = (i * 29) % 50;
+            const side = i % 2 === 0 ? 1 : -1;
+            source.value.push([
+                x, y, z, x + (side * (20 + (i % 30))), y + (i % 7), z + (i % 11), x + (i % 13), y + 30 + (i % 9), z,
+                i % 999, 50, 99, side
+            ].join(','));
+        }
+        const start = setup.bind({
+            lists: [list([]), source, control, hue, saturation, brightness, depth],
+            variables: [resolution]
+        });
+        const run = this.bind({
+            lists: [
+                list([]), control, list([]), list([]), list([0, 0, -1]), list([256, 100]), list([]),
+                list([]), depth, list([]), hue, saturation, brightness
+            ],
+            variables: [resolution]
+        });
+        return () => start() && run();
     }
 };
 

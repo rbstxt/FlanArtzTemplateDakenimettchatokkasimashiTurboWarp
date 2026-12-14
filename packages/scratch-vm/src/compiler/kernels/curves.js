@@ -502,6 +502,14 @@ const hatchedArc = {
     }
 };
 
+/** 毎回新しい配列を作らずに、リストの中身を数値の列で置き換える */
+const fillList = (variable, values, length) => {
+    const list = variable.value;
+    if (list.length !== length) list.length = 0;
+    for (let i = 0; i < length; i++) list[i] = values[i];
+    variable._monitorUpToDate = false;
+};
+
 const cosine = angle => Math.round(Math.cos((Math.PI * angle) / 180) * 1e10) / 1e10;
 const sine = angle => Math.round(Math.sin((Math.PI * angle) / 180) * 1e10) / 1e10;
 
@@ -515,6 +523,9 @@ const bindRectangleClip = ({lists, variables}) => {
     const [slope, intercept, intersectionX, intersectionY] = variables;
     const orMissing = value => (value === value ? value : 'NaN');
     const rectangle = new Float64Array(8);
+    // 1枚の模様の中では同じ長方形が続くので、前回と同じなら四隅を計算し直さない
+    let last = [NaN, NaN, NaN, NaN, NaN];
+    let d = 0;
 
     return (x1, y1, x2, y2, x, y, width, height, direction) => {
         if (
@@ -527,29 +538,33 @@ const bindRectangleClip = ({lists, variables}) => {
             setList(result, []);
             return true;
         }
-        let w = width;
-        let h = height;
-        let d = direction;
-        if (d >= 90 || d < 0) {
-            if (mod(Math.floor(d / 90), 2) !== 0) {
-                w = height;
-                h = width;
-            }
-            d = mod(d, 90);
-            if (!(d >= 0 && d < 90)) return false;
-        }
-
-        const cos = cosine(d);
-        const sin = sine(d);
         const r = rectangle;
-        r[0] = x + ((w * cos) - (h * sin));
-        r[1] = y + ((w * sin) + (h * cos));
-        r[2] = x + (((0 - w) * cos) - (h * sin));
-        r[3] = y + (((0 - w) * sin) + (h * cos));
-        r[4] = x + (((0 - w) * cos) - ((0 - h) * sin));
-        r[5] = y + (((0 - w) * sin) + ((0 - h) * cos));
-        r[6] = x + ((w * cos) - ((0 - h) * sin));
-        r[7] = y + ((w * sin) + ((0 - h) * cos));
+        if (
+            last[0] !== x || last[1] !== y || last[2] !== width || last[3] !== height || last[4] !== direction
+        ) {
+            let w = width;
+            let h = height;
+            d = direction;
+            if (d >= 90 || d < 0) {
+                if (mod(Math.floor(d / 90), 2) !== 0) {
+                    w = height;
+                    h = width;
+                }
+                d = mod(d, 90);
+            }
+            last = [x, y, width, height, d >= 0 && d < 90 ? direction : NaN];
+            const cos = cosine(d);
+            const sin = sine(d);
+            r[0] = x + ((w * cos) - (h * sin));
+            r[1] = y + ((w * sin) + (h * cos));
+            r[2] = x + (((0 - w) * cos) - (h * sin));
+            r[3] = y + (((0 - w) * sin) + (h * cos));
+            r[4] = x + (((0 - w) * cos) - ((0 - h) * sin));
+            r[5] = y + (((0 - w) * sin) + ((0 - h) * cos));
+            r[6] = x + ((w * cos) - ((0 - h) * sin));
+            r[7] = y + ((w * sin) + ((0 - h) * cos));
+        }
+        if (!(d >= 0 && d < 90)) return false;
 
         line[0] = x1;
         line[1] = y1;
@@ -565,9 +580,10 @@ const bindRectangleClip = ({lists, variables}) => {
             if (lineLength === 0) break;
         }
 
-        setList(corners, Array.from(rectangle));
-        setList(result, Array.from(line.subarray(0, lineLength)));
-        setList(saved, trace.hasBlanks ? [trace.saved[0], trace.saved[1], '', ''] : [trace.saved[0], trace.saved[1]]);
+        fillList(corners, rectangle, 8);
+        fillList(result, line, lineLength);
+        if (trace.hasBlanks) setList(saved, [trace.saved[0], trace.saved[1], '', '']);
+        else fillList(saved, trace.saved, 2);
         slope.value = trace.a;
         intercept.value = trace.b;
         intersectionX.value = orMissing(trace.x);
