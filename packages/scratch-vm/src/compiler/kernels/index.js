@@ -50,7 +50,7 @@ const applyKernel = (blocks, script, factory) => {
         if (lists.includes(null) || variables.includes(null)) return original;
 
         let run = null;
-        return (a, b, c, d, e, f, g, h) => {
+        return (a, b, c, d, e, f, g, h, i, j) => {
             if (run === null) {
                 // thread.procedures が揃うのは全ファクトリの実行後なので、初回呼び出しまで遅らせる
                 run = kernel.bind({
@@ -60,12 +60,12 @@ const applyKernel = (blocks, script, factory) => {
                     thread
                 });
             }
-            if (run(a, b, c, d, e, f, g, h)) {
+            if (run(a, b, c, d, e, f, g, h, i, j)) {
                 settings.accepted++;
                 return '';
             }
             settings.declined++;
-            return original(a, b, c, d, e, f, g, h);
+            return original(a, b, c, d, e, f, g, h, i, j);
         };
     };
 };

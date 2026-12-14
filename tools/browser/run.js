@@ -58,7 +58,8 @@ const setup = async o => {
         width: +o.width,
         height: +o.height,
         hqpen: o.hqpen === '1',
-        fencing: o.fencing !== '0'
+        fencing: o.fencing !== '0',
+        softwareCanvas: o.mode === 'compare'
     };
     window.open_ = (bundle, kernels) => window[bundle].open(Object.assign({data: data.slice(0), kernels}, common));
     window.difference = (a, b) => {
@@ -95,7 +96,7 @@ const main = async () => {
         if (m.type() === 'error' || process.env.VERBOSE) console.log(m.text());
     });
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
-    await page.evaluate(setup, options);
+    await page.evaluate(setup, Object.assign({mode}, options));
     let failed = false;
 
     if (mode === 'compare') {
@@ -161,7 +162,11 @@ const main = async () => {
                 b.renderer.gl.readPixels(0, 0, 1, 1, 6408, 5121, new Uint8Array(4));
                 times.push([t, cpu, performance.now() - start]);
             }
-            return {times, settings: b.settings};
+            return {
+                times,
+                settings: b.settings,
+                shaders: Object.keys(b.renderer._shaderManager._shaderCache.default)
+            };
         }, options);
         if (profiler) {
             const {profile} = await profiler.send('Profiler.stop');
@@ -177,7 +182,7 @@ const main = async () => {
             const mean = i => (list.reduce((a, b) => a + b[i], 0) / list.length).toFixed(1);
             console.log(`${key}s台: CPU ${mean(0)}ms, GPU完了まで ${mean(1)}ms, 最大 ${Math.max(...list.map(i => i[1])).toFixed(1)}ms`);
         }
-        console.log(JSON.stringify(result.settings));
+        console.log(JSON.stringify(result.settings), `シェーダ ${result.shaders}`);
     }
     if (mode === 'play') {
         const frames = await page.evaluate(async o => {

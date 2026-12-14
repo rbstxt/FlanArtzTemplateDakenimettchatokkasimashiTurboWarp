@@ -7,8 +7,16 @@
  * 差が小さい、または逆転する区間だけは、元と同じ倍精度の式を画素ごとに評価する。近似はしない。
  */
 
-const INITIAL_SEGMENTS = 1 << 15;
-const INITIAL_SPANS = 1 << 14;
+const INITIAL_SEGMENTS = 1 << 16;
+const INITIAL_SPANS = 1 << 16;
+
+// キャッシュに乗りやすいように、1件分の値を隣り合わせに置く
+// 区間: 最初の列, 最後の列, 影の番号, 次の区間
+const SEGMENT = 4;
+// 影の一次式: 基準x, 基準xでの深度, 傾き, 途中の値の大きさの上限
+const PLANE = 4;
+// 影の範囲: 色番号, 行, 最初の列, 最後の列
+const EXTENT = 4;
 
 const grow = (array, size) => {
     const result = new array.constructor(size);
@@ -33,24 +41,15 @@ class SpanBuffer {
             this.columnX[c] = -240 + (res * (c - 0.5));
         }
 
-        // 行ごとの区間リスト (x の昇順、互いに重ならない)
+        // 行ごとの区間リスト (列の昇順、互いに重ならない)。headは最初の区間
         this.head = new Int32Array(height + 1);
-        this.segmentStart = new Int32Array(INITIAL_SEGMENTS);
-        this.segmentEnd = new Int32Array(INITIAL_SEGMENTS);
-        this.segmentSpan = new Int32Array(INITIAL_SEGMENTS);
-        this.segmentNext = new Int32Array(INITIAL_SEGMENTS);
+        // 直前に触った区間。次に入る区間はたいてい近くなので、ここから探し始める
+        this.cursor = new Int32Array(height + 1);
+        this.segmentData = new Int32Array(INITIAL_SEGMENTS * SEGMENT);
+        this.planes = new Float64Array(INITIAL_SPANS * PLANE);
+        this.extents = new Int32Array(INITIAL_SPANS * EXTENT);
 
-        // 区間を出した三角形の一次式: z = slope * (x - left) + z0
-        this.spanLeft = new Float64Array(INITIAL_SPANS);
-        this.spanZ0 = new Float64Array(INITIAL_SPANS);
-        this.spanSlope = new Float64Array(INITIAL_SPANS);
-        this.spanMagnitude = new Float64Array(INITIAL_SPANS);
-        this.spanColor = new Int32Array(INITIAL_SPANS);
-        this.spanRow = new Int32Array(INITIAL_SPANS);
-        this.spanFrom = new Int32Array(INITIAL_SPANS);
-        this.spanTo = new Int32Array(INITIAL_SPANS);
-
-        // 最右列は元のスクリプトの文字列処理の都合で特殊扱いになる。zbuffer.js を参照。
+        // 最右列は元のスクリプトの文字列処理の都合で特殊扱いになる。string-zbuffer.js を参照。
         this.lastColumnTouched = new Uint8Array(height + 1);
 
         this.colors = [];
@@ -61,6 +60,7 @@ class SpanBuffer {
 
     reset () {
         this.head.fill(-1);
+        this.cursor.fill(-1);
         this.lastColumnTouched.fill(0);
         this.segments = 0;
         this.spans = 0;
@@ -72,7 +72,6 @@ class SpanBuffer {
         this.lastCheckRow = 0;
         this.lastCheckColumn = 0;
         this.lastCheckSpan = -1;
-        this.lastCheckZ = 0;
         this.lastWriteRow = 0;
         this.lastWriteColumn = 0;
         this.lastWriteSpan = -1;
@@ -95,29 +94,22 @@ class SpanBuffer {
         return index;
     }
 
-    _addSegment (start, end, span, next) {
-        const id = this.segments++;
-        if (id === this.segmentStart.length) {
-            const size = id * 2;
-            this.segmentStart = grow(this.segmentStart, size);
-            this.segmentEnd = grow(this.segmentEnd, size);
-            this.segmentSpan = grow(this.segmentSpan, size);
-            this.segmentNext = grow(this.segmentNext, size);
-        }
-        this.segmentStart[id] = start;
-        this.segmentEnd[id] = end;
-        this.segmentSpan[id] = span;
-        this.segmentNext[id] = next;
-        return id;
-    }
-
     /**
-     * @param {number} span 区間番号
+     * @param {number} span 影の番号
      * @param {number} column 列番号
      * @returns {number} その列での深度 (元のスクリプトと同じ演算順)
      */
     depthAt (span, column) {
-        return (this.spanSlope[span] * (this.columnX[column] - this.spanLeft[span])) + this.spanZ0[span];
+        const plane = span * PLANE;
+        return (this.planes[plane + 2] * (this.columnX[column] - this.planes[plane])) + this.planes[plane + 1];
+    }
+
+    /**
+     * @param {number} span 影の番号
+     * @returns {number} 色番号
+     */
+    colorOf (span) {
+        return this.extents[span * EXTENT];
     }
 
     /**
@@ -132,73 +124,88 @@ class SpanBuffer {
      */
     insert (row, from, to, left, z0, slope, color) {
         const span = this.spans++;
-        if (span === this.spanLeft.length) {
-            const size = span * 2;
-            this.spanLeft = grow(this.spanLeft, size);
-            this.spanZ0 = grow(this.spanZ0, size);
-            this.spanSlope = grow(this.spanSlope, size);
-            this.spanMagnitude = grow(this.spanMagnitude, size);
-            this.spanColor = grow(this.spanColor, size);
-            this.spanRow = grow(this.spanRow, size);
-            this.spanFrom = grow(this.spanFrom, size);
-            this.spanTo = grow(this.spanTo, size);
+        if (this.spans * PLANE > this.planes.length) {
+            this.planes = grow(this.planes, this.planes.length * 2);
+            this.extents = grow(this.extents, this.extents.length * 2);
+        }
+        // 1回の呼び出しで増える区間は、多くても1列につき2つ
+        if ((this.segments + ((to - from + 2) * 2)) * SEGMENT > this.segmentData.length) {
+            this.segmentData = grow(this.segmentData, this.segmentData.length * 2);
         }
         const columnX = this.columnX;
-        this.spanLeft[span] = left;
-        this.spanZ0[span] = z0;
-        this.spanSlope[span] = slope;
+        const planes = this.planes;
+        const data = this.segmentData;
+        const head = this.head;
+
         // 式の途中に現れる値の大きさの上限。丸め誤差はこれに 2^-52 程度を掛けたものに収まる。
         const magnitude = (Math.abs(slope) * (240 + this.res + Math.abs(left))) + Math.abs(z0);
-        this.spanMagnitude[span] = magnitude;
-        this.spanColor[span] = color;
-        this.spanRow[span] = row;
-        this.spanFrom[span] = from;
-        this.spanTo[span] = to;
+        const plane = span * PLANE;
+        planes[plane] = left;
+        planes[plane + 1] = z0;
+        planes[plane + 2] = slope;
+        planes[plane + 3] = magnitude;
+        const extents = this.extents;
+        extents[plane] = color;
+        extents[plane + 1] = row;
+        extents[plane + 2] = from;
+        extents[plane + 3] = to;
 
+        let segments = this.segments;
+        // previous は current の直前の区間。cursorから始めたときは -1 のままだが、current の開始列が from より
+        // 小さいので、previous が必要になる前に必ず current の次へ進む
         let previous = -1;
-        let current = this.head[row];
+        let current = this.cursor[row];
+        if (current === -1 || data[current * SEGMENT] >= from) current = head[row];
         let position = from;
         let lastWrite = -1;
+        let touched = current;
 
         while (position <= to) {
-            while (current !== -1 && this.segmentEnd[current] < position) {
+            while (current !== -1 && data[(current * SEGMENT) + 1] < position) {
                 previous = current;
-                current = this.segmentNext[current];
+                current = data[(current * SEGMENT) + 3];
             }
 
             // 未設定のセル
-            if (current === -1 || this.segmentStart[current] > position) {
-                const gapEnd = current === -1 ? to : Math.min(to, this.segmentStart[current] - 1);
-                if (
-                    previous !== -1 &&
-                    this.segmentSpan[previous] === span &&
-                    this.segmentEnd[previous] === position - 1
-                ) {
-                    this.segmentEnd[previous] = gapEnd;
+            if (current === -1 || data[current * SEGMENT] > position) {
+                let gapEnd = to;
+                if (current !== -1 && data[current * SEGMENT] - 1 < to) gapEnd = data[current * SEGMENT] - 1;
+                const p = previous * SEGMENT;
+                if (previous !== -1 && data[p + 2] === span && data[p + 1] === position - 1) {
+                    data[p + 1] = gapEnd;
                 } else {
-                    const id = this._addSegment(position, gapEnd, span, current);
-                    if (previous === -1) this.head[row] = id;
-                    else this.segmentNext[previous] = id;
+                    const id = segments++;
+                    const n = id * SEGMENT;
+                    data[n] = position;
+                    data[n + 1] = gapEnd;
+                    data[n + 2] = span;
+                    data[n + 3] = current;
+                    if (previous === -1) head[row] = id;
+                    else data[p + 3] = id;
                     previous = id;
                 }
+                touched = previous;
                 lastWrite = gapEnd;
                 position = gapEnd + 1;
                 continue;
             }
 
             // 既存の区間との重なり
-            const other = this.segmentSpan[current];
-            const overlapEnd = Math.min(to, this.segmentEnd[current]);
-            const otherLeft = this.spanLeft[other];
-            const otherZ0 = this.spanZ0[other];
-            const otherSlope = this.spanSlope[other];
+            const c = current * SEGMENT;
+            const currentEnd = data[c + 1];
+            const other = data[c + 2];
+            const overlapEnd = to < currentEnd ? to : currentEnd;
+            const otherPlane = other * PLANE;
+            const otherLeft = planes[otherPlane];
+            const otherZ0 = planes[otherPlane + 1];
+            const otherSlope = planes[otherPlane + 2];
             const startX = columnX[position];
             const endX = columnX[overlapEnd];
             const startDifference =
                 ((otherSlope * (startX - otherLeft)) + otherZ0) - ((slope * (startX - left)) + z0);
             const endDifference =
                 ((otherSlope * (endX - otherLeft)) + otherZ0) - ((slope * (endX - left)) + z0);
-            const tolerance = (magnitude + this.spanMagnitude[other]) * 1e-13;
+            const tolerance = (magnitude + planes[otherPlane + 3]) * 1e-13;
 
             if (startDifference < -tolerance && endDifference < -tolerance) {
                 position = overlapEnd + 1;
@@ -226,47 +233,68 @@ class SpanBuffer {
                     ) winEnd++;
                 }
 
-                const segmentEnd = this.segmentEnd[current];
-                if (this.segmentStart[current] < x) {
+                const now = current * SEGMENT;
+                if (data[now] < x) {
                     // 左側を残す
-                    const after = this.segmentNext[current];
-                    this.segmentEnd[current] = x - 1;
-                    const rest = winEnd < segmentEnd ?
-                        this._addSegment(winEnd + 1, segmentEnd, other, after) :
-                        after;
-                    const id = this._addSegment(x, winEnd, span, rest);
-                    this.segmentNext[current] = id;
+                    let rest = data[now + 3];
+                    data[now + 1] = x - 1;
+                    if (winEnd < currentEnd) {
+                        const id = segments++;
+                        const n = id * SEGMENT;
+                        data[n] = winEnd + 1;
+                        data[n + 1] = currentEnd;
+                        data[n + 2] = other;
+                        data[n + 3] = rest;
+                        rest = id;
+                    }
+                    const id = segments++;
+                    const n = id * SEGMENT;
+                    data[n] = x;
+                    data[n + 1] = winEnd;
+                    data[n + 2] = span;
+                    data[n + 3] = rest;
+                    data[now + 3] = id;
                     previous = id;
                     current = rest;
                 } else {
-                    const merge = previous !== -1 &&
-                        this.segmentSpan[previous] === span &&
-                        this.segmentEnd[previous] === x - 1;
-                    if (winEnd < segmentEnd) {
-                        this.segmentStart[current] = winEnd + 1;
+                    const p = previous * SEGMENT;
+                    const merge = previous !== -1 && data[p + 2] === span && data[p + 1] === x - 1;
+                    if (winEnd < currentEnd) {
+                        data[now] = winEnd + 1;
                         if (merge) {
-                            this.segmentEnd[previous] = winEnd;
+                            data[p + 1] = winEnd;
                         } else {
-                            const id = this._addSegment(x, winEnd, span, current);
-                            if (previous === -1) this.head[row] = id;
-                            else this.segmentNext[previous] = id;
+                            const id = segments++;
+                            const n = id * SEGMENT;
+                            data[n] = x;
+                            data[n + 1] = winEnd;
+                            data[n + 2] = span;
+                            data[n + 3] = current;
+                            if (previous === -1) head[row] = id;
+                            else data[p + 3] = id;
                             previous = id;
                         }
                     } else if (merge) {
-                        this.segmentEnd[previous] = winEnd;
-                        current = this.segmentNext[current];
-                        this.segmentNext[previous] = current;
+                        // current はリストから外れる
+                        data[p + 1] = winEnd;
+                        current = data[now + 3];
+                        data[p + 3] = current;
                     } else {
-                        this.segmentSpan[current] = span;
+                        data[now + 2] = span;
                         previous = current;
-                        current = this.segmentNext[current];
+                        current = data[now + 3];
                     }
                 }
+                touched = previous;
                 lastWrite = winEnd;
                 x = winEnd + 1;
             }
             position = overlapEnd + 1;
         }
+
+        this.segments = segments;
+        // 外れた区間を指したままにならないよう、今回書き込んだ区間か、探し始めた区間だけを覚える
+        if (touched !== -1) this.cursor[row] = touched;
 
         if (lastWrite !== -1) {
             this.lastWriteRow = row;
@@ -279,28 +307,74 @@ class SpanBuffer {
     }
 
     /**
+     * 行の区間を左から順に調べる。
      * @param {number} row 行番号
-     * @param {number} column 列番号
-     * @returns {number} そのセルに見えている区間番号。未設定なら -1
+     * @param {function(number, number, number)} callback 最初の列, 最後の列, 影の番号
      */
-    spanAt (row, column) {
-        for (let i = this.head[row]; i !== -1; i = this.segmentNext[i]) {
-            if (this.segmentStart[i] <= column && column <= this.segmentEnd[i]) return this.segmentSpan[i];
+    forEachSegment (row, callback) {
+        const data = this.segmentData;
+        for (let i = this.head[row]; i !== -1; i = data[(i * SEGMENT) + 3]) {
+            callback(data[i * SEGMENT], data[(i * SEGMENT) + 1], data[(i * SEGMENT) + 2]);
         }
-        return -1;
     }
 
     /**
-     * ある区間を書き込む直前に、そのセルが持っていた区間番号を求める。
+     * 全区間を [行, 最初の列, 最後の列, 色番号] の繰り返しとして書き出す。
+     * @param {Uint16Array} output 書き出し先
+     * @param {number} extraColor lastColumnTouched の行の最後に足す、最右列だけの区間の色番号
+     * @returns {number} 書き出した区間の数
+     */
+    writeRuns (output, extraColor) {
+        const {head, width, segmentData: data, extents, lastColumnTouched} = this;
+        let count = 0;
+        for (let row = 1; row < head.length; row++) {
+            let i = head[row];
+            if (i === -1) continue;
+            for (; i !== -1; i = data[(i * SEGMENT) + 3]) {
+                const segment = i * SEGMENT;
+                output[count] = row;
+                output[count + 1] = data[segment];
+                output[count + 2] = data[segment + 1];
+                output[count + 3] = extents[data[segment + 2] * EXTENT];
+                count += 4;
+            }
+            if (lastColumnTouched[row]) {
+                output[count] = row;
+                output[count + 1] = width;
+                output[count + 2] = width;
+                output[count + 3] = extraColor;
+                count += 4;
+            }
+        }
+        return count / 4;
+    }
+
+    /**
      * @param {number} row 行番号
      * @param {number} column 列番号
-     * @param {number} before この区間より前に書かれたものだけを見る
-     * @returns {number} 区間番号。未設定だったなら -1
+     * @returns {number} そのセルに見えている影の番号。未設定なら -1
+     */
+    spanAt (row, column) {
+        let result = -1;
+        this.forEachSegment(row, (start, end, span) => {
+            if (start <= column && column <= end) result = span;
+        });
+        return result;
+    }
+
+    /**
+     * ある影を書き込む直前に、そのセルが持っていた影の番号を求める。
+     * @param {number} row 行番号
+     * @param {number} column 列番号
+     * @param {number} before この影より前に書かれたものだけを見る
+     * @returns {number} 影の番号。未設定だったなら -1
      */
     spanBefore (row, column, before) {
+        const extents = this.extents;
         let result = -1;
         for (let i = 0; i < before; i++) {
-            if (this.spanRow[i] !== row || this.spanFrom[i] > column || this.spanTo[i] < column) continue;
+            const extent = i * EXTENT;
+            if (extents[extent + 1] !== row || extents[extent + 2] > column || extents[extent + 3] < column) continue;
             if (result === -1 || this.depthAt(result, column) > this.depthAt(i, column)) result = i;
         }
         return result;

@@ -49,6 +49,48 @@ class SVGSkin extends Skin {
         * @type {Number}
         */
         this._maxTextureScale = 1;
+
+        /**
+         * 等倍のMIPを作ったことになっているが、まだ実際には作っていないか。isMetricsReady を参照。
+         * @type {boolean}
+         */
+        this._fullMIPPending = false;
+    }
+
+    /**
+     * 等倍のMIPを後回しにしていても、当たり判定用のデータからは区別できないようにする。
+     * @type {Silhouette}
+     */
+    get _silhouette () {
+        this._createPendingMIP();
+        return this._silhouetteData;
+    }
+    set _silhouette (silhouette) {
+        this._silhouetteData = silhouette;
+    }
+
+    _createPendingMIP () {
+        if (!this._fullMIPPending) return;
+        this._fullMIPPending = false;
+        // すでにもっと大きいMIPから作られているなら、等倍のMIPは当たり判定に影響しない
+        if (this._largestMIPScale < 1) this.getTexture([100, 100]);
+    }
+
+    /**
+     * 元の実装は getTexture([100, 100]) の結果で判定するので、スタンプのたびに等倍のテクスチャが必ず作られる。
+     * 実際に描くのに使われるとは限らず、大きなコスチュームでは数十ミリ秒止まる。成否だけを先に答える。
+     * @returns {boolean} 大きさと回転の中心が確定しているか
+     */
+    isMetricsReady () {
+        if (
+            this._svgImageLoaded && !this._scaledMIPs[INDEX_OFFSET] &&
+            this._size[0] >= 1 && this._size[1] >= 1 &&
+            this._svgImage.naturalWidth > 0 && this._svgImage.naturalHeight > 0
+        ) {
+            this._fullMIPPending = true;
+            return true;
+        }
+        return super.isMetricsReady();
     }
 
     /**
@@ -108,8 +150,10 @@ class SVGSkin extends Skin {
         // we will force the silhouette to synchronously read the image data before we mutate the
         // canvas, unless the new MIP is the largest MIP, in which case doing so is unnecessary as we
         // will update the silhouette later anyways.
-        if (!isLargestMIP) {
-            this._silhouette.unlazy();
+        // さらに、読み出し自体も遅いので、読み出す代わりにそのキャンバスを譲って新しいキャンバスに描く。
+        if (!isLargestMIP && this._silhouetteData._lazyData === this._canvas) {
+            this._canvas = document.createElement('canvas');
+            this._context = this._canvas.getContext('2d');
         }
 
         const [width, height] = this._size;
@@ -144,7 +188,7 @@ class SVGSkin extends Skin {
 
         // Check if this is the largest MIP created so far. Currently, silhouettes only get scaled up.
         if (isLargestMIP) {
-            this._silhouette.update(textureData);
+            this._silhouetteData.update(textureData);
             this._largestMIPScale = scale;
         }
 
@@ -187,6 +231,7 @@ class SVGSkin extends Skin {
     resetMIPs () {
         this._scaledMIPs.forEach(oldMIP => this._renderer.gl.deleteTexture(oldMIP));
         this._scaledMIPs.length = 0;
+        this._fullMIPPending = false;
         this._largestMIPScale = 0;
     }
 
@@ -198,6 +243,9 @@ class SVGSkin extends Skin {
      * @fires Skin.event:WasAltered
      */
     setSVG (svgData, rotationCenter) {
+        // 後回しにしたMIPは、今の画像が置き換わる前に作る必要がある
+        this._createPendingMIP();
+
         const svgTag = loadSvgString(svgData);
         const svgText = serializeSvgToString(svgTag, this._renderer.customFonts);
         this._svgImageLoaded = false;

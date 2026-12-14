@@ -19,12 +19,13 @@ try {
  * @param {number} options.width キャンバスの幅
  * @param {number} options.height キャンバスの高さ
  * @param {boolean} options.hqpen 高品質ペンを使うか
+ * @param {boolean} options.softwareCanvas 2DキャンバスをCPUで処理するか
  * @returns {Promise<object>} 操作用のオブジェクト
  */
 const open = async options => {
-    // 2Dキャンバスの拡縮がGPU/CPUのどちらで行われるかで画素が変わるので、常にCPUに固定する
+    // 2Dキャンバスの拡縮がGPU/CPUのどちらで行われるかで画素が変わるので、比較のときはCPUに固定する
     const getContext = HTMLCanvasElement.prototype.getContext;
-    if (!getContext.fixed) {
+    if (options.softwareCanvas && !getContext.fixed) {
         HTMLCanvasElement.prototype.getContext = function (type, settings) {
             return getContext.call(this, type, type === '2d' ? Object.assign({willReadFrequently: true}, settings) : settings);
         };
@@ -45,6 +46,8 @@ const open = async options => {
     }, options));
     const gl = renderer.gl;
     const penSkin = () => renderer._allSkins[project.runtime.ext_pen._getPenLayerID()];
+    // 実際の利用と同じように、再生前に少し待つ時間を作る
+    await new Promise(resolve => setTimeout(resolve, 1000));
     return Object.assign(project, {
         renderer,
         canvas,

@@ -181,12 +181,9 @@ class Frame {
     depthRow (row) {
         const spans = this.spans;
         const cells = new Array(this.width).fill('n');
-        for (let i = spans.head[row]; i !== -1; i = spans.segmentNext[i]) {
-            const span = spans.segmentSpan[i];
-            for (let x = spans.segmentStart[i]; x <= spans.segmentEnd[i]; x++) {
-                cells[x - 1] = `${spans.depthAt(span, x)}`;
-            }
-        }
+        spans.forEachSegment(row, (start, end, span) => {
+            for (let x = start; x <= end; x++) cells[x - 1] = `${spans.depthAt(span, x)}`;
+        });
         if (spans.lastColumnTouched[row]) {
             // 最右列を調べると、末尾の1文字を読み飛ばす癖で "n" が消え、行末にカンマが付く
             cells[this.width - 1] = '';
@@ -199,13 +196,9 @@ class Frame {
     colorRow (row, channel) {
         const spans = this.spans;
         const cells = new Array(this.width).fill('000');
-        for (let i = spans.head[row]; i !== -1; i = spans.segmentNext[i]) {
-            const color = spans.colors[spans.spanColor[spans.segmentSpan[i]]];
-            const text = `${color[channel]}`.padStart(3, '0');
-            for (let x = spans.segmentStart[i]; x <= spans.segmentEnd[i]; x++) {
-                cells[x - 1] = text;
-            }
-        }
+        spans.forEachSegment(row, (start, end, span) => {
+            cells.fill(`${spans.colors[spans.colorOf(span)][channel]}`.padStart(3, '0'), start - 1, end);
+        });
         return cells.join(',');
     }
 
@@ -724,7 +717,7 @@ const draw = {
             }
             if (spans.lastWriteSpan !== -1) {
                 const row = spans.lastWriteRow;
-                const color = spans.colors[spans.spanColor[spans.lastWriteSpan]];
+                const color = spans.colors[spans.colorOf(spans.lastWriteSpan)];
                 const pad = value => `${value}`.padStart(3, '0');
                 frame.hold(colorEdit, 'color-edit', () => [
                     frame.colorRow(row, 'h'),
@@ -836,10 +829,10 @@ const present = {
                 let column = width;
                 let color = {h: 0, s: 0, v: 0};
                 if (!spans.lastColumnTouched[lastRow]) {
-                    let last = spans.head[lastRow];
-                    while (spans.segmentNext[last] !== -1) last = spans.segmentNext[last];
-                    column = spans.segmentEnd[last];
-                    color = spans.colors[spans.spanColor[spans.segmentSpan[last]]];
+                    spans.forEachSegment(lastRow, (start, end, span) => {
+                        column = end;
+                        color = spans.colors[spans.colorOf(span)];
+                    });
                 }
                 const finish = () => callStamp(
                     cellX(column), cellY(lastRow), res, color.h + offset, color.s, color.v
@@ -853,7 +846,7 @@ const present = {
                 const pad = value => `${value}`.padStart(3, '0');
                 const touched = spans.lastColumnTouched[lastRow];
                 const span = touched ? -1 : spans.spanAt(lastRow, width);
-                const color = span === -1 ? {h: 0, s: 0, v: 0} : spans.colors[spans.spanColor[span]];
+                const color = span === -1 ? {h: 0, s: 0, v: 0} : spans.colors[spans.colorOf(span)];
                 const length = frame.depthRow(lastRow).length;
                 return [
                     pad(color.h), pad(color.s), pad(color.v),
@@ -929,28 +922,12 @@ const present = {
             rows[(i * 2) + 1] = ((cellY(i) + cameraY) * cos) * factor;
         }
 
-        let count = 0;
+        // 空文字になった最右列は "n" ではないので、初期値の黒で描かれる
         const runs = buffers.runs((spans.segments + height) * 4);
-        for (let row = 1; row <= height; row++) {
-            let i = spans.head[row];
-            if (i === -1) continue;
-            for (; i !== -1; i = spans.segmentNext[i]) {
-                runs[count++] = row;
-                runs[count++] = spans.segmentStart[i];
-                runs[count++] = spans.segmentEnd[i];
-                runs[count++] = spans.spanColor[spans.segmentSpan[i]];
-            }
-            if (spans.lastColumnTouched[row]) {
-                // 空文字になった最右列は "n" ではないので、初期値の黒で描かれる
-                runs[count++] = row;
-                runs[count++] = width;
-                runs[count++] = width;
-                runs[count++] = spans.colors.length;
-            }
-        }
+        const runCount = spans.writeRuns(runs, spans.colors.length);
 
         const drawn = renderer.penStampGrid(runtime.ext_pen._getPenLayerID(), {
-            width, height, runs, runCount: count / 4, palette, columns, rows,
+            width, height, runs, runCount, palette, columns, rows,
             stamp: reference.layers[0]
         });
         if (drawn) runtime.requestRedraw();

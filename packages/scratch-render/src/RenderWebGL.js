@@ -273,6 +273,8 @@ class RenderWebGL extends EventEmitter {
 
         loadStyles();
 
+        this._warmUpShaders();
+
         this._createGeometry();
 
         this.on(RenderConstants.Events.NativeSizeChanged, this.onNativeSizeChanged);
@@ -2005,6 +2007,26 @@ class RenderWebGL extends EventEmitter {
         });
         skin._silhouetteDirty = true;
         this.dirty = true;
+    }
+
+    /**
+     * よく使うシェーダと StampGrid を、ブラウザの手が空いたときに1つずつ用意しておく。
+     * 用意が間に合わなければ今まで通り使うときに作られるだけなので、描画結果は変わらない。
+     */
+    _warmUpShaders () {
+        if (typeof requestIdleCallback !== 'function') return;
+        const {color, brightness, ghost} = ShaderManager.EFFECT_INFO;
+        const tasks = [() => this._stampGrid.supported];
+        for (let i = 0; i < 8; i++) {
+            const effects = ((i & 1) && color.mask) | ((i & 2) && brightness.mask) | ((i & 4) && ghost.mask);
+            tasks.push(() => this._shaderManager.getShader(ShaderManager.DRAW_MODE.default, effects));
+        }
+        const next = () => {
+            if (this._gl.isContextLost()) return;
+            tasks.shift()();
+            if (tasks.length > 0) requestIdleCallback(next);
+        };
+        requestIdleCallback(next);
     }
 
     /**

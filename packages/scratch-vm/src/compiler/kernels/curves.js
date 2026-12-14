@@ -196,36 +196,48 @@ const clipCircle = (x1, y1, x2, y2, r, inside) => {
     return true;
 };
 
+/** clipHalfPlane が元のスクリプトの変数とリストに残すはずの値 */
+const trace = {a: 0, b: 0, x: 0, y: 0, saved: [0, 0], hasBlanks: false};
+
 /**
- * 線分を、原点と (x4, y4) を通る直線の片側だけにする。
+ * 線分を、(x3, y3) と (x4, y4) を通る直線の片側だけにする。
  * @param {number} x1 始点
  * @param {number} y1 始点
  * @param {number} x2 終点
  * @param {number} y2 終点
- * @param {number} x4 直線上の点。0ではない
+ * @param {number} x3 直線上の点
+ * @param {number} y3 直線上の点
+ * @param {number} x4 直線上の点。x3 とは異なる
  * @param {number} y4 直線上の点
  * @param {boolean} flat 直線が水平とみなされるか
  * @param {boolean} greater 残す側
  * @returns {boolean} 扱えたか
  */
-const clipHalfPlane = (x1, y1, x2, y2, x4, y4, flat, greater) => {
+const clipHalfPlane = (x1, y1, x2, y2, x3, y3, x4, y4, flat, greater) => {
     lineLength = 0;
-    if (x1 === x2 || x4 === 0) return false;
+    if (x1 === x2 || x3 === x4) return false;
     const a1 = (y2 - y1) / (x2 - x1);
     const b1 = y1 - (a1 * x1);
-    const a2 = (y4 - 0) / (x4 - 0);
-    const b2 = 0 - (a2 * 0);
-    if (!isFiniteNumber(a1 + b1 + a2)) return false;
+    const a2 = (y4 - y3) / (x4 - x3);
+    const b2 = y3 - (a2 * x3);
+    if (!isFiniteNumber(a1 + b1 + a2 + b2)) return false;
     const c1 = 0 - b1;
     const c2 = 0 - b2;
     let ix = ((c1 * -1) - (c2 * -1)) / ((a1 * -1) - (a2 * -1));
-    const iy = ((a1 * c2) - (a2 * c1)) / ((a1 * -1) - (a2 * -1));
-    if (!(x1 > x2 ? (x1 > ix && ix > x2) : (x2 > ix && ix > x1))) ix = NaN;
+    let iy = ((a1 * c2) - (a2 * c1)) / ((a1 * -1) - (a2 * -1));
+    if (!(x1 > x2 ? (x1 > ix && ix > x2) : (x2 > ix && ix > x1))) ix = iy = NaN;
+    trace.a = a2;
+    trace.b = b2;
+    trace.x = ix;
+    trace.y = iy;
+    trace.saved[0] = a1;
+    trace.saved[1] = b1;
+    trace.hasBlanks = false;
 
     if (ix !== ix) {
         let outside;
         if (flat) {
-            outside = greater ? 0 > y1 : y1 > 0;
+            outside = greater ? y3 > y1 : y1 > y3;
         } else {
             const y = (a2 * x1) + b2;
             outside = (a2 > 0) === greater ? y1 > y : y > y1;
@@ -236,13 +248,13 @@ const clipHalfPlane = (x1, y1, x2, y2, x4, y4, flat, greater) => {
     if (flat) {
         if (greater) {
             if (y1 > y2) {
-                if (!(0 > y1)) setLine(ix, iy, x1, y1);
-            } else if (!(0 > y2)) {
+                if (!(y3 > y1)) setLine(ix, iy, x1, y1);
+            } else if (!(y3 > y2)) {
                 setLine(ix, iy, x2, y2);
             }
         } else if (y1 > y2) {
-            if (!(y2 > 0)) setLine(ix, iy, x2, y2);
-        } else if (!(y1 > 0)) {
+            if (!(y2 > y3)) setLine(ix, iy, x2, y2);
+        } else if (!(y1 > y3)) {
             setLine(ix, iy, x1, y1);
         }
         return true;
@@ -251,6 +263,18 @@ const clipHalfPlane = (x1, y1, x2, y2, x4, y4, flat, greater) => {
     const ordered = greater ? x1 > x2 : x1 < x2;
     if (steeper === ordered) setLine(ix, iy, x1, y1);
     else setLine(ix, iy, x2, y2);
+    return true;
+};
+
+/**
+ * clipHalfPlane と同じ。縦の直線も扱う。
+ * @returns {boolean} 扱えたか
+ */
+const clipByLine = (x1, y1, x2, y2, x3, y3, x4, y4, greater) => {
+    if (x3 !== x4) return clipHalfPlane(x1, y1, x2, y2, x3, y3, x4, y4, y3 === y4, greater);
+    // 縦線はxとyを入れ替えて計算する。元のスクリプトは、線が残った場合に結果を入れ替え直さない
+    if (!clipHalfPlane(y1, x1, y2, x2, y3, x3, y4, x4, true, greater)) return false;
+    trace.hasBlanks = lineLength === 0;
     return true;
 };
 
@@ -324,9 +348,9 @@ const hatchedArc = {
                     if (clipper.x === 0) {
                         // 縦線はxとyを入れ替えて計算する。元のスクリプトは結果を入れ替え直さない
                         if (y1 === y2 || clipper.blank) return UNUSUAL;
-                        if (!clipHalfPlane(y1, x1, y2, x2, clipper.y, 0, true, clipper.greater)) return UNUSUAL;
+                        if (!clipHalfPlane(y1, x1, y2, x2, 0, 0, clipper.y, 0, true, clipper.greater)) return UNUSUAL;
                     } else if (!clipHalfPlane(
-                        x1, y1, x2, y2, clipper.x, clipper.y, !clipper.blank && clipper.y === 0, clipper.greater
+                        x1, y1, x2, y2, 0, 0, clipper.x, clipper.y, !clipper.blank && clipper.y === 0, clipper.greater
                     )) return UNUSUAL;
                 }
             }
@@ -414,4 +438,83 @@ const hatchedArc = {
     }
 };
 
-module.exports = [curvePosition, hatchedArc];
+const cosine = angle => Math.round(Math.cos((Math.PI * angle) / 180) * 1e10) / 1e10;
+const sine = angle => Math.round(Math.sin((Math.PI * angle) / 180) * 1e10) / 1e10;
+
+/**
+ * 線分を、回転した長方形の内側だけにする
+ * @param {object} context 変数など
+ * @returns {function} カーネル本体
+ */
+const bindRectangleClip = ({lists, variables}) => {
+    const [result, corners, saved] = lists;
+    const [slope, intercept, intersectionX, intersectionY] = variables;
+    const orMissing = value => (value === value ? value : 'NaN');
+    const rectangle = new Float64Array(8);
+
+    return (x1, y1, x2, y2, x, y, width, height, direction) => {
+        if (
+            typeof x1 !== 'number' || typeof y1 !== 'number' || typeof x2 !== 'number' || typeof y2 !== 'number' ||
+            typeof x !== 'number' || typeof y !== 'number' || typeof width !== 'number' ||
+            typeof height !== 'number' || typeof direction !== 'number' ||
+            !isFiniteNumber(x1 + y1 + x2 + y2 + x + y + width + height + direction)
+        ) return false;
+        if (width === 0 || height === 0) {
+            setList(result, []);
+            return true;
+        }
+        let w = width;
+        let h = height;
+        let d = direction;
+        if (d >= 90 || d < 0) {
+            if (mod(Math.floor(d / 90), 2) !== 0) {
+                w = height;
+                h = width;
+            }
+            d = mod(d, 90);
+            if (!(d >= 0 && d < 90)) return false;
+        }
+
+        const cos = cosine(d);
+        const sin = sine(d);
+        const r = rectangle;
+        r[0] = x + ((w * cos) - (h * sin));
+        r[1] = y + ((w * sin) + (h * cos));
+        r[2] = x + (((0 - w) * cos) - (h * sin));
+        r[3] = y + (((0 - w) * sin) + (h * cos));
+        r[4] = x + (((0 - w) * cos) - ((0 - h) * sin));
+        r[5] = y + (((0 - w) * sin) + ((0 - h) * cos));
+        r[6] = x + ((w * cos) - ((0 - h) * sin));
+        r[7] = y + ((w * sin) + ((0 - h) * cos));
+
+        line[0] = x1;
+        line[1] = y1;
+        line[2] = x2;
+        line[3] = y2;
+        for (let i = 0; i < 4; i++) {
+            const greater = i === 0 ? d > 0 : i === 1 ? true : i === 2 ? !(d > 0) : false;
+            const from = i * 2;
+            const to = (from + 2) & 7;
+            if (!clipByLine(
+                line[0], line[1], line[2], line[3], r[from], r[from + 1], r[to], r[to + 1], greater
+            )) return false;
+            if (lineLength === 0) break;
+        }
+
+        setList(corners, Array.from(rectangle));
+        setList(result, Array.from(line.subarray(0, lineLength)));
+        setList(saved, trace.hasBlanks ? [trace.saved[0], trace.saved[1], '', ''] : [trace.saved[0], trace.saved[1]]);
+        slope.value = trace.a;
+        intercept.value = trace.b;
+        intersectionX.value = orMissing(trace.x);
+        intersectionY.value = orMissing(trace.y);
+        return true;
+    };
+};
+
+const rectangleClips = ['096918cbb7c0ac19e806fbb6fbc4', '1fa854c88daace0ac7669f57ca87'].map(hash => ({
+    hash,
+    bind: bindRectangleClip
+}));
+
+module.exports = [curvePosition, hatchedArc, ...rectangleClips];
