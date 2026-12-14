@@ -664,16 +664,17 @@ const endlessCurve = {
 const arcTangent = value => (Math.atan(value) * 180) / Math.PI;
 
 /** これだけ繰り返しても終わらなければ、終わらないとみなす。素のTurboWarpのスタックは数千回であふれる */
-const FLIP_LIMIT = 5000;
+const FLIP_LIMIT = 20000;
 
 /**
- * 線を描く定義のうち、止まらなくなる場合だけを引き受ける。
+ * 線を描く定義の、再帰の部分。
  *
  * 長さが太さより短い線は、縦横を入れ替えて自分を呼び直すことで描かれる。両者がほとんど等しいと、丸め誤差のせいで
- * 何度入れ替えても「長さが太さより短い」ままになり、素のTurboWarpはスタックがあふれて落ちる。
- * 入れ替えても見た目の変わらない正方形なので、太さを長さに合わせて1回で描く。
+ * 何度入れ替えても「長さが太さより短い」ままになり、数千回続くか、永久に終わらない。素のTurboWarpはスタックがあふれて落ちる。
+ * ここでは同じ計算をループで進め、入れ替えの済んだ引数で元の定義を1回だけ呼ぶ。
+ * 終わらないときは、入れ替えても見た目の変わらない正方形なので、太さを長さに合わせて描く。
  */
-const endlessLines = [
+const flippedLines = [
     {hash: '0b0f692d9995db05115d908604ca', widthIndex: 4},
     {hash: '0fae6223ebadce15e23bb44e7128', widthIndex: 5}
 ].map(({hash, widthIndex}) => ({
@@ -683,15 +684,19 @@ const endlessLines = [
         let width = args[widthIndex];
         if (
             typeof x1 !== 'number' || typeof y1 !== 'number' || typeof x2 !== 'number' ||
-            typeof y2 !== 'number' || typeof width !== 'number'
+            typeof y2 !== 'number' || typeof width !== 'number' || !isFiniteNumber(x1 + y1 + x2 + y2 + width)
         ) return false;
-        const lengthOf = () => Math.sqrt(((x2 - x1) * (x2 - x1)) + ((y2 - y1) * (y2 - y1)));
-        const length = lengthOf();
-        if (!(length > 0 && length < width)) return false;
 
-        for (let i = 0; i < FLIP_LIMIT; i++) {
-            const current = lengthOf();
-            if (!(current < width)) return false;
+        let flips = 0;
+        for (;;) {
+            const length = Math.sqrt(((x2 - x1) * (x2 - x1)) + ((y2 - y1) * (y2 - y1)));
+            // 長さ0の線の扱いは定義によって違うので元に任せる
+            if (length === 0) return false;
+            if (!(length < width)) break;
+            if (++flips > FLIP_LIMIT) {
+                width = length;
+                break;
+            }
             const angle = arcTangent(num((x2 - x1) / (y2 - y1))) + (180 * (y2 < y1 ? 0 : 1)) + 90;
             const x = (x1 + x2) / 2;
             const y = (y1 + y2) / 2;
@@ -701,15 +706,21 @@ const endlessLines = [
             y1 = y - offsetY;
             x2 = x + offsetX;
             y2 = y + offsetY;
-            width = current;
+            width = length;
         }
-        const fixed = args.slice();
-        fixed[widthIndex] = length;
-        procedures[0](...fixed);
+        if (flips === 0) return false;
+
+        const flipped = args.slice();
+        flipped[0] = x1;
+        flipped[1] = y1;
+        flipped[2] = x2;
+        flipped[3] = y2;
+        flipped[widthIndex] = width;
+        procedures[0](...flipped);
         return true;
     }
 }));
 
 module.exports = [
-    curvePosition, curveEnds, hatchedArc, ...rectangleClips, ...degenerateLineClips, endlessCurve, ...endlessLines
+    curvePosition, curveEnds, hatchedArc, ...rectangleClips, ...degenerateLineClips, endlessCurve, ...flippedLines
 ];
