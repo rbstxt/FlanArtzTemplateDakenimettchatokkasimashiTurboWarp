@@ -17,11 +17,6 @@ const messages = defineMessages({
         defaultMessage: '{title} by {author}',
         description: 'Displayed in StudioView when hovering on a project',
         id: 'tw.studioview.hoverText'
-    },
-    error: {
-        defaultMessage: 'There was an error loading the next page of projects.',
-        description: 'Displayed in StudioView when an error occurs',
-        id: 'tw.studioview.error'
     }
 });
 
@@ -34,7 +29,7 @@ class StudioViewComponent extends React.Component {
         ]);
     }
     componentDidMount () {
-        this.studioView = new StudioView(this.props.id);
+        this.studioView = new StudioView(this.props.project);
         this.studioView.messages.AUTHOR_ATTRIBUTION = this.props.intl.formatMessage(messages.authorAttribution, {
             // studioview uses $-based variables
             author: '$author'
@@ -44,7 +39,6 @@ class StudioViewComponent extends React.Component {
             author: '$author',
             title: '$title'
         });
-        this.studioView.messages.LOAD_ERROR = this.props.intl.formatMessage(messages.error);
         if (this.props.placeholder) {
             this.studioView.addPlaceholders();
         } else {
@@ -77,9 +71,13 @@ class StudioViewComponent extends React.Component {
 }
 
 StudioViewComponent.propTypes = {
-    id: PropTypes.string.isRequired,
     intl: intlShape.isRequired,
     placeholder: PropTypes.bool,
+    project: PropTypes.shape({
+        id: PropTypes.string,
+        title: PropTypes.string,
+        author: PropTypes.string
+    }).isRequired,
     onSelect: PropTypes.func.isRequired
 };
 

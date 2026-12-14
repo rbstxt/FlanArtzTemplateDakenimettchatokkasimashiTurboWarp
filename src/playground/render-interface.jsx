@@ -42,11 +42,18 @@ import AddonChannels from '../addons/channels';
 import {loadServiceWorker} from './load-service-worker';
 import runAddons from '../addons/entry';
 import InvalidEmbed from '../components/tw-invalid-embed/invalid-embed.jsx';
-import {APP_NAME} from '../lib/brand.js';
+import {APP_NAME, FEEDBACK_URL, SOURCE_URL} from '../lib/brand.js';
 
 import styles from './interface.css';
 
 const isInvalidEmbed = window.parent !== window;
+
+// 注目のプロジェクトには、これだけが延々と並ぶ
+const FEATURED_PROJECT = {
+    id: '1362105370',
+    title: 'Intro||Template(for TIS7 R1...?)',
+    author: 'FlanArtz'
+};
 
 const handleClickAddonSettings = addonId => {
     // addonId might be a string of the addon to focus on, undefined, or an event (treat like undefined)
@@ -159,10 +166,14 @@ const Footer = () => (
                     </a>
                 </div>
                 <div className={styles.footerSection}>
-                    <a
-                        href="/source.tar.gz"
-                        download
-                    >
+                    <a href={FEEDBACK_URL}>
+                        <FormattedMessage
+                            defaultMessage="Feedback & Bugs"
+                            description="Link to feedback/bugs page"
+                            id="tw.feedback"
+                        />
+                    </a>
+                    <a href={SOURCE_URL}>
                         <FormattedMessage
                             defaultMessage="Source Code"
                             description="Link to source code"
@@ -289,7 +300,7 @@ class Interface extends React.Component {
                                 </p>
                             </div>
                             <div className={styles.section}>
-                                <FeaturedProjects studio="27205657" />
+                                <FeaturedProjects project={FEATURED_PROJECT} />
                             </div>
                         </React.Fragment>
                     ) : null}

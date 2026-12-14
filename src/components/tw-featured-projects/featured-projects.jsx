@@ -51,7 +51,7 @@ class FeaturedProjects extends React.Component {
                     )}
                 >
                     <StudioView
-                        id={this.props.studio}
+                        project={this.props.project}
                         onSelect={this.handleSelect}
                         placeholder={!opened}
                     />
@@ -74,12 +74,12 @@ class FeaturedProjects extends React.Component {
                     <a
                         target="_blank"
                         rel="noopener noreferrer"
-                        href={`https://scratch.mit.edu/studios/${this.props.studio}/`}
+                        href={`https://scratch.mit.edu/projects/${this.props.project.id}/`}
                     >
                         <FormattedMessage
-                            defaultMessage="View studio on Scratch."
-                            description="Link to turbowarp featured projects studio"
-                            id="tw.featuredProjectsStudio"
+                            defaultMessage="View project on Scratch"
+                            description="Link to view project on Scratch"
+                            id="tw.viewOnScratch"
                         />
                     </a>
                 </div>
@@ -91,7 +91,11 @@ class FeaturedProjects extends React.Component {
 FeaturedProjects.propTypes = {
     setProjectId: PropTypes.func,
     projectId: PropTypes.string,
-    studio: PropTypes.string
+    project: PropTypes.shape({
+        id: PropTypes.string,
+        title: PropTypes.string,
+        author: PropTypes.string
+    }).isRequired
 };
 
 const mapStateToProps = state => ({

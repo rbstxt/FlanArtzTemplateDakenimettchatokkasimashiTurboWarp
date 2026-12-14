@@ -43,7 +43,7 @@ node tools/browser/run.js play project.sb3 res=0.125 hqpen=1 width=3840 height=2
 
 ```sh
 npm start                        # http://localhost:8601
-tools/build-site.sh              # build/ に公開用のサイトを作る (コミット済みの内容がソースとして同梱される)
+tools/build-site.sh              # build/ に公開用のサイトを作る
 cd site && CLOUDFLARE_ACCOUNT_ID=... cf deploy ../build
 ```
 
@@ -59,6 +59,6 @@ cd site && CLOUDFLARE_ACCOUNT_ID=... cf deploy ../build
 | [TurboWarp/scratch-vm](https://github.com/TurboWarp/scratch-vm) | `d0cce5b7097b` | MPL-2.0 |
 | [TurboWarp/scratch-render](https://github.com/TurboWarp/scratch-render) | `32e381df6bcd` | MPL-2.0 |
 
-変更した部分も同じライセンスです。サイトの `/source.tar.gz` にソースコードを置いています。容量の都合で `src/lib/libraries/decks` だけ除いてあり、これは上のscratch-guiのリビジョンから未変更で入手できます。
+変更した部分も同じライセンスです。サイトで動いているのは、このリポジトリの `main` をビルドしたものです。
 
 ScratchやTurboWarpの公式プロジェクトではありません。

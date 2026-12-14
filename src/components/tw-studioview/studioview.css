@@ -64,9 +64,6 @@ With changes to make it work properly in the scratch-gui environment.
 .studioview-author {
   font-size: 0.75em;
 }
-.studioview-error {
-  width: 100%;
-}
 
 .studioview-thumbnail, .studioview-placeholder-thumbnail {
   position: relative;

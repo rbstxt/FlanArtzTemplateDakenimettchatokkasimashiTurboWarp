@@ -2,6 +2,7 @@
 // Imported from:
 // https://github.com/forkphorus/forkphorus/tree/master/studioview
 // With changes to make it work properly in the scratch-gui environment.
+// スタジオの代わりに、渡された1つのプロジェクトを延々と並べる。
 // todo: we have to see if we are leaking memory when this is mounted and unmounted, esp. because of event listeners
 // todo: use react-intl for translations
 
@@ -11,11 +12,8 @@ import classNames from 'classnames';
 /**
  * @class
  */
-var StudioView = function (studioId) {
-    this.studioId = studioId;
-    this.offset = 0;
-    this.ended = false;
-    this.loadingPage = false;
+var StudioView = function (project) {
+    this.project = project;
     this.unusedPlaceholders = [];
 
     this.root = document.createElement('div');
@@ -39,8 +37,7 @@ var StudioView = function (studioId) {
     // will be filled in by studioview.jsx
     this.messages = {
         AUTHOR_ATTRIBUTION: '',
-        PROJECT_HOVER_TEXT: '',
-        LOAD_ERROR: ''
+        PROJECT_HOVER_TEXT: ''
     };
 };
 
@@ -125,20 +122,10 @@ StudioView.prototype.placeholderToProject = function (el, id, title, author) {
     return el;
 };
 
-/**
- * Adds an error message to the list.
- */
-StudioView.prototype.addErrorElement = function () {
-    var el = document.createElement('div');
-    el.innerText = this.messages.LOAD_ERROR;
-    el.className = styles.studioviewError;
-    this.projectList.appendChild(el);
-};
-
 StudioView.prototype.handleLoadNextPageIntersection = function (e) {
     for (var i = 0; i < e.length; i++) {
         var intersection = e[i];
-        if (intersection.isIntersecting && this.canLoadNext()) {
+        if (intersection.isIntersecting) {
             this.loadNextPage();
         }
     }
@@ -182,13 +169,6 @@ StudioView.prototype.handleIntersection = function (entries, observer) {
 };
 
 /**
- * Determines whether it is safe to attempt to load the next page.
- */
-StudioView.prototype.canLoadNext = function () {
-    return !this.loadingPage && !this.ended;
-};
-
-/**
  * Remove all unused placeholder elements.
  */
 StudioView.prototype.cleanupPlaceholders = function () {
@@ -210,95 +190,30 @@ StudioView.prototype.addPlaceholders = function () {
 };
 
 /**
- * Make changes to the order of projects.
- * Default shuffler does nothing.
- */
-StudioView.prototype.shuffler = function (projects) {
-    return projects;
-};
-
-/**
- * Begins loading the next page.
+ * Adds the next page of copies. Scrolling to the end of it adds another one.
  */
 StudioView.prototype.loadNextPage = function () {
-    if (this.loadingPage) {
-        throw new Error('Already loading the next page');
-    }
-    if (this.ended) {
-        throw new Error('There are no more pages to load');
-    }
-
     if (this.unusedPlaceholders.length === 0) {
         this.addPlaceholders();
     }
     if (this.loadNextPageObserver) {
         this.loadNextPageObserver.disconnect();
     }
-    this.root.setAttribute('loading', '');
-    this.loadingPage = true;
 
-    var xhr = new XMLHttpRequest();
-    xhr.responseType = 'json';
-    xhr.onload = function () {
-        var rawProjects = xhr.response;
-        if (!Array.isArray(rawProjects)) {
-            xhr.onerror();
-            return;
-        }
-        var projects = [];
-        for (var i = 0; i < rawProjects.length; i++) {
-            var p = rawProjects[i];
-            projects.push({
-                id: p.id,
-                title: p.title,
-                author: p.username,
-            });
-        }
-        projects = this.shuffler(projects);
-        for (var i = 0; i < projects.length; i++) {
-            this.addProject(projects[i]);
-        }
-        this.cleanupPlaceholders();
+    for (var i = 0; i < StudioView.PAGE_SIZE; i++) {
+        this.addProject(this.project);
+    }
+    this.cleanupPlaceholders();
 
-        if (rawProjects.length === 40) {
-            if (this.loadNextPageObserver) {
-                this.loadNextPageObserver.observe(this.projectList.lastChild);
-            }
-        } else {
-            this.ended = true;
-            this.onend();
-        }
-
-        this.offset += projects.length;
-        this.loadingPage = false;
-        this.root.removeAttribute('loading');
-
-        this.onpageload();
-    }.bind(this);
-
-    xhr.onerror = function () {
-        this.root.setAttribute('error', '');
-        this.cleanupPlaceholders();
-        this.addErrorElement();
-        this.ended = true;
-    }.bind(this);
-
-    var url = StudioView.STUDIO_API
-        .replace('$id', this.studioId)
-        .replace('$offset', '' + this.offset);
-    xhr.open('GET', url);
-    xhr.send();
-};
-
-StudioView.prototype.getURL = function () {
-    return StudioView.STUDIO_PAGE.replace('$id', this.studioId);
+    if (this.loadNextPageObserver) {
+        this.loadNextPageObserver.observe(this.projectList.lastChild);
+    }
 };
 
 StudioView.prototype.onselect = function (id, el) { };
-StudioView.prototype.onpageload = function () { };
-StudioView.prototype.onend = function () { };
 
-StudioView.STUDIO_API = 'https://trampoline.turbowarp.org/api/studios/$id/projects?offset=$offset';
+// 1ページに並べる数
+StudioView.PAGE_SIZE = 40;
 
 // The URL to download thumbnails from.
 // $id is replaced with the project's ID.
@@ -306,11 +221,7 @@ StudioView.THUMBNAIL_SRC = 'https://trampoline.turbowarp.org/thumbnails/$id?widt
 
 // The URL for project pages.
 // $id is replaced with the project ID.
-StudioView.PROJECT_PAGE = 'https://turbowarp.org/$id';
-
-// The URL for studio pages.
-// $id is replaced with the studio ID.
-StudioView.STUDIO_PAGE = 'https://scratch.mit.edu/studios/$id/';
+StudioView.PROJECT_PAGE = process.env.ROUTING_STYLE === 'wildcard' ? `${process.env.ROOT}$id` : '#$id';
 
 // The amount of "placeholders" to insert before the next page loads.
 StudioView.PLACEHOLDER_COUNT = 9;
