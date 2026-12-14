@@ -44,10 +44,12 @@ const open = async options => {
             if (options.fencing === false) vm.setRuntimeOptions({fencing: false});
         }
     }, options));
+    // プロジェクトに保存された設定が読み込み時に適用されるので、その後で指定し直す
+    renderer.setUseHighQualityRender(options.hqpen);
     const gl = renderer.gl;
     const penSkin = () => renderer._allSkins[project.runtime.ext_pen._getPenLayerID()];
     // 実際の利用と同じように、再生前に少し待つ時間を作る
-    await new Promise(resolve => setTimeout(resolve, 1000));
+    await new Promise(resolve => setTimeout(resolve, 4000));
     return Object.assign(project, {
         renderer,
         canvas,

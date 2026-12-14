@@ -2015,11 +2015,12 @@ class RenderWebGL extends EventEmitter {
      */
     _warmUpShaders () {
         if (typeof requestIdleCallback !== 'function') return;
-        const {color, brightness, ghost} = ShaderManager.EFFECT_INFO;
+        const {color, brightness, ghost, fisheye, mosaic} = ShaderManager.EFFECT_INFO;
         const tasks = [() => this._stampGrid.supported];
-        for (let i = 0; i < 8; i++) {
-            const effects = ((i & 1) && color.mask) | ((i & 2) && brightness.mask) | ((i & 4) && ghost.mask);
-            tasks.push(() => this._shaderManager.getShader(ShaderManager.DRAW_MODE.default, effects));
+        const effects = [ghost, color, brightness, fisheye, mosaic];
+        for (let i = 0; i < 2 ** effects.length; i++) {
+            const bits = effects.reduce((sum, effect, j) => (i & (1 << j) ? sum | effect.mask : sum), 0);
+            tasks.push(() => this._shaderManager.getShader(ShaderManager.DRAW_MODE.default, bits));
         }
         const next = () => {
             if (this._gl.isContextLost()) return;

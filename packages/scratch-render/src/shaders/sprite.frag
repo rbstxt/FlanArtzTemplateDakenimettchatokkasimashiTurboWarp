@@ -161,6 +161,12 @@ void main()
 
 	gl_FragColor = texture2D(u_skin, texcoord0);
 
+	#ifdef DRAW_MODE_default
+	// A fully transparent texel changes no 8-bit framebuffer value: the effects below can only turn it into a color of
+	// at most `epsilon` with zero alpha. Large costumes are often mostly transparent, so this saves a lot of work.
+	if (gl_FragColor == vec4(0.0)) discard;
+	#endif // DRAW_MODE_default
+
 	#if defined(ENABLE_color) || defined(ENABLE_brightness)
 	// Divide premultiplied alpha values for proper color processing
 	// Add epsilon to avoid dividing by 0 for fully transparent pixels
