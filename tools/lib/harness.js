@@ -11,9 +11,13 @@ const seededRandom = seed => () => {
  * @param {object} options 設定
  * @returns {Promise<object>} 操作用のオブジェクト
  */
-const open = async ({VirtualMachine, jsexecute, settings}, {data, prepare, kernels, text, resolution, seed = 1}) => {
+const open = async ({VirtualMachine, jsexecute, settings}, options) => {
+    const {data, prepare, kernels, text, resolution, warpTimer = false, seed = 1} = options;
+    let nextSeed = seed;
     const vm = new VirtualMachine();
     if (prepare) prepare(vm);
+    // エディターを開いたときと同じ設定
+    if (warpTimer) vm.setCompilerOptions({warpTimer});
     await vm.loadProject(data);
     const runtime = vm.runtime;
     const target = runtime.targets.find(i => i.getName().startsWith('Intro'));
@@ -47,14 +51,15 @@ const open = async ({VirtualMachine, jsexecute, settings}, {data, prepare, kerne
         const result = thread.procedures[`W${proccode}`](...args);
         // 音のブロックなどを含む定義はジェネレータになる
         if (result && typeof result.next === 'function') {
-            let limit = 1000;
+            // ワープタイマーを使うとき、ここではタイマーが始まっていないので、ループ100回ごとに必ず中断する
+            let limit = warpTimer ? 1e7 : 1000;
             while (!result.next().done) if (limit-- === 0) throw new Error(`${proccode} が終わらない`);
         }
         return result;
     };
     const realRandom = Math.random;
     const withRandom = fn => {
-        Math.random = seededRandom(seed++);
+        Math.random = seededRandom(nextSeed++);
         try {
             return fn();
         } finally {

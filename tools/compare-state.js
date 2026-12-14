@@ -5,6 +5,8 @@ const {open} = require('./lib/headless');
 const {settings} = require('../packages/scratch-vm/src/compiler/kernels');
 
 const [,, file, text = 'fran', resolution = '30', step = '0.25', from = '2.6', to = '11.2'] = process.argv;
+// WARP_TIMER=1 で、エディターを開いたときと同じ設定にする
+const warpTimer = process.env.WARP_TIMER === '1';
 
 const differences = (a, b) => {
     const result = [];
@@ -30,8 +32,8 @@ const differences = (a, b) => {
 };
 
 const main = async () => {
-    const reference = await open({file, kernels: false, text, resolution});
-    const fast = await open({file, kernels: true, text, resolution});
+    const reference = await open({file, kernels: false, text, resolution, warpTimer});
+    const fast = await open({file, kernels: true, text, resolution, warpTimer});
     let frames = 0;
     let bad = 0;
     let referenceTime = 0;

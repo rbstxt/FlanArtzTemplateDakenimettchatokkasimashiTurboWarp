@@ -48,6 +48,24 @@ const findVariable = (thread, {id}) => {
     return null;
 };
 
+/** yield* に渡すと、中断せずにすぐ '' を返すイテレーター */
+const finished = {
+    next: () => ({done: true, value: ''}),
+    [Symbol.iterator]: () => finished
+};
+
+/**
+ * 中断できる形 (ジェネレーター) の定義を、最後まで一気に実行する普通の関数にする
+ * @param {function} procedure コンパイル済みの定義。カーネル付きのものも含む
+ * @returns {function} カーネルの中から呼べる関数
+ */
+const runToEnd = procedure => (...args) => {
+    const result = procedure(...args);
+    if (result !== null && typeof result === 'object') {
+        while (!result.next().done);
+    }
+};
+
 /**
  * @param {import('../../engine/blocks')} blocks ブロックコンテナ
  * @param {import('../intermediate').IntermediateScript} script コンパイル対象
@@ -55,12 +73,18 @@ const findVariable = (thread, {id}) => {
  * @returns {function} カーネル付きのファクトリ。対象外なら factory そのもの
  */
 const applyKernel = (blocks, script, factory) => {
-    if (!script.isProcedure || !script.isWarp || script.yields) return factory;
+    if (!script.isProcedure || !script.isWarp) return factory;
 
     const match = canonicalize(blocks, script.procedureCode);
     const kernel = match && registry.get(match.hash);
     if (!kernel) return factory;
     if (settings.enabled) scheduleWarmUp(kernel);
+
+    // エディターを一度でも開くとワープタイマーが有効になり、ループのある定義はすべて、500ms以上かかったときに
+    // 中断できるジェネレーターになる。カーネルは一瞬で終わるので中断しない。元のコードに任せるときは、
+    // そのジェネレーターをそのまま返して呼び出し元の yield* に渡す。
+    const yields = script.yields;
+    const done = yields ? finished : '';
 
     return thread => {
         const original = factory(thread);
@@ -75,16 +99,17 @@ const applyKernel = (blocks, script, factory) => {
         return (a, b, c, d, e, f, g, h, i, j, k, l, m, n) => {
             if (run === null) {
                 // thread.procedures が揃うのは全ファクトリの実行後なので、初回呼び出しまで遅らせる
+                const procedures = match.procedures.map(code => thread.procedures[`W${code}`]);
                 run = kernel.bind({
                     lists,
                     variables,
-                    procedures: match.procedures.map(i => thread.procedures[`W${i}`]),
+                    procedures: yields ? procedures.map(runToEnd) : procedures,
                     thread
                 });
             }
             if (run(a, b, c, d, e, f, g, h, i, j, k, l, m, n)) {
                 settings.accepted++;
-                return '';
+                return done;
             }
             settings.declined++;
             return original(a, b, c, d, e, f, g, h, i, j, k, l, m, n);

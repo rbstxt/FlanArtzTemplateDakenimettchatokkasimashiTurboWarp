@@ -81,7 +81,7 @@ const open = async options => {
 
 /**
  * プロジェクトを緑の旗から普通に実行する。時計と乱数を固定するので、2つの実装を同じ条件で比べられる。
- * @param {object} options 設定 (data, width, height, hqpen, answers, kernels)
+ * @param {object} options 設定 (data, width, height, hqpen, answers, kernels, warpTimer)
  * @returns {Promise<object>} 操作用のオブジェクト
  */
 const run = async options => {
@@ -94,7 +94,7 @@ const run = async options => {
     vm.attachStorage(new ScratchStorage());
     vm.attachRenderer(renderer);
     vm.attachV2BitmapAdapter(new BitmapAdapter());
-    vm.setCompilerOptions({enabled: true, warpTimer: false});
+    vm.setCompilerOptions({enabled: true, warpTimer: Boolean(options.warpTimer)});
     vm.setTurboMode(false);
     await vm.loadProject(options.data);
     if (options.hqpen !== null) renderer.setUseHighQualityRender(options.hqpen);

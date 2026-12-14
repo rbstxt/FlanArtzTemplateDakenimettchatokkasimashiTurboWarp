@@ -2,7 +2,8 @@
 //
 //   node tools/browser/run.js compare <project.sb3> key=value ...
 //   node tools/browser/run.js project <project.sb3> frames=300 every=10 answers=a,b hqpen=0/1
-//                                                                任意のプロジェクトを緑の旗から実行して比べる
+//                                                                任意のプロジェクトを緑の旗から実行して比べる。
+//                                                                warptimer=1 でエディターを開いたときと同じ設定
 //   node tools/browser/run.js bench <project.sb3> key=value ...   1フレームの処理時間
 //   node tools/browser/run.js play <project.sb3> key=value ...    実時間で再生したときのFPS
 //
@@ -61,6 +62,7 @@ const setup = async o => {
         height: +o.height,
         hqpen: o.hqpen === '1',
         fencing: o.fencing !== '0',
+        warpTimer: o.warptimer === '1',
         softwareCanvas: o.mode === 'compare' || o.mode === 'project'
     };
     window.open_ = (bundle, kernels) => window[bundle].open(Object.assign({data: data.slice(0), kernels}, common));
@@ -157,7 +159,8 @@ const main = async () => {
             fixCanvas();
             const open = (bundle, kernels) => window[bundle].run({
                 data: data.slice(0), kernels, width: +o.width, height: +o.height,
-                hqpen: o.hqpen ? o.hqpen === '1' : null, answers: (o.answers || '').split(',').filter(Boolean)
+                hqpen: o.hqpen ? o.hqpen === '1' : null, answers: (o.answers || '').split(',').filter(Boolean),
+                warpTimer: o.warptimer === '1'
             });
             const a = await open(o.reference || 'Stock', false);
             const b = await open('Fork', true);
