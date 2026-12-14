@@ -71,7 +71,8 @@ const applyKernel = (blocks, script, factory) => {
         if (lists.includes(null) || variables.includes(null)) return original;
 
         let run = null;
-        return (a, b, c, d, e, f, g, h, i, j) => {
+        // 可変長引数は遅いので、対象になる定義の引数の数 (最大14) だけ並べる
+        return (a, b, c, d, e, f, g, h, i, j, k, l, m, n) => {
             if (run === null) {
                 // thread.procedures が揃うのは全ファクトリの実行後なので、初回呼び出しまで遅らせる
                 run = kernel.bind({
@@ -81,12 +82,12 @@ const applyKernel = (blocks, script, factory) => {
                     thread
                 });
             }
-            if (run(a, b, c, d, e, f, g, h, i, j)) {
+            if (run(a, b, c, d, e, f, g, h, i, j, k, l, m, n)) {
                 settings.accepted++;
                 return '';
             }
             settings.declined++;
-            return original(a, b, c, d, e, f, g, h, i, j);
+            return original(a, b, c, d, e, f, g, h, i, j, k, l, m, n);
         };
     };
 };

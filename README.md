@@ -23,7 +23,11 @@ https://flanartztemplatedakenimettchatokkasimashiturbowarp.1zworks.com
 
 `tools/browser/run.js` が、素のTurboWarpとこのフォークを同じ時刻と乱数で動かし、実ブラウザのGPUで描いた画素とすべての変数を比べます。
 
-高品質ペンでは、セルの縁の画素が1フレームに0〜1個ほど違うことがあります (6258万画素中4個など)。GPU内部の小数計算の丸めによるものです。
+違いが出るのは次の2つです。
+
+このテンプレートには、ごくまれに (再生1回あたり1%程度) 止まらなくなる処理が3か所あり、素のTurboWarpではスクリプトが落ちるか、タブが固まります。このフォークは、止まらないと計算でわかった場合だけ、その1フレームの線を省くか1回で描いて先へ進みます (`kernels/curves.js` の `degenerateLineClips`, `endlessCurve`, `endlessLines`)。
+
+また、高品質ペンでは、セルの縁の画素が1フレームに0〜1個ほど違うことがあります (6258万画素中4個など)。GPU内部の小数計算の丸めによるものです。
 
 ```sh
 npm install

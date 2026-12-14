@@ -597,4 +597,119 @@ const rectangleClips = ['096918cbb7c0ac19e806fbb6fbc4', '1fa854c88daace0ac7669f5
     bind: bindRectangleClip
 }));
 
-module.exports = [curvePosition, curveEnds, hatchedArc, ...rectangleClips];
+/** Scratchの「=」で等しい値か。数値の表記揺れは考えない */
+const isSame = (a, b) => a === b || `${a}`.toLowerCase() === `${b}`.toLowerCase();
+
+/**
+ * 線分を直線の片側だけにする定義のうち、止まらなくなる場合だけを引き受ける。
+ *
+ * 線分が1点に縮んでいて直線が斜めのとき、元の定義はxとyを入れ替えて自分を呼び続ける。素のTurboWarpでは
+ * スタックがあふれてスクリプトごと落ちるので、合わせるべき「正しい結果」がない。長さ0の線なので、何も残らないことにする。
+ */
+const degenerateLineClips = ['11886232c6841e0af57e1e69f0bd', '1ec2aebb1268d113ca7f869184dc'].map(hash => ({
+    hash,
+    bind: ({lists}) => {
+        const [saved, result] = lists;
+        return (x1, y1, x2, y2, x3, y3, x4, y4) => {
+            if (!isSame(x1, x2) || !isSame(y1, y2) || isSame(x3, x4) || isSame(y3, y4)) return false;
+            setList(saved, []);
+            setList(result, []);
+            return true;
+        };
+    }
+}));
+
+/**
+ * 伸びてから消えていく曲線を描く定義のうち、止まらなくなる場合だけを引き受ける。
+ *
+ * 種類4は、描き始めの位置から太さの半分だけ離れる時刻を、少しずつ進めて探す。曲線が消える直前で残りがそれより
+ * 短いと、終点で位置が変わらなくなって永久に見つからず、素のTurboWarpは固まる。次の瞬間には消える曲線なので、描かずに終える。
+ */
+const endlessCurve = {
+    hash: '101c7b5c19ffab13162cfdac536a',
+    bind: ({lists}) => {
+        const [known] = lists;
+        return (from, to, data, time, length, thickness, type) => {
+            if (num(type) !== 4) return false;
+            const points = parseCurve(`${data}`);
+            const index = known.value.indexOf(data);
+            if (points === null || index === -1) return false;
+
+            const now = num(num(num(time) - num(from)) / num(num(to) - num(from)));
+            const start = now - num(length);
+            const step = num(0.015 / num(thickness)) / num(known.value[index + 1]);
+            if (!(now >= 0 && start > 0 && start <= 1 && step > 0 && isFiniteNumber(step))) return false;
+            if (now > 1) {
+                const end = num(known.value[index + 3]);
+                let position = 1;
+                while (!(position < start || position < end)) position -= step;
+                // もう消えているので、元の定義は何も描かずに終わる
+                if (position < start) return false;
+            }
+
+            if (!evaluateCurve(points, 0, 1, start, 0, 0)) return false;
+            const {x, y} = curve;
+            const distance = num(thickness) / 2;
+            for (let position = start; position <= 1; position += step) {
+                if (!evaluateCurve(points, 0, 1, position, 0, 0)) return false;
+                const dx = curve.x - x;
+                const dy = curve.y - y;
+                if (Math.sqrt((dx * dx) + (dy * dy)) > distance) return false;
+            }
+            return true;
+        };
+    }
+};
+
+const arcTangent = value => (Math.atan(value) * 180) / Math.PI;
+
+/** これだけ繰り返しても終わらなければ、終わらないとみなす。素のTurboWarpのスタックは数千回であふれる */
+const FLIP_LIMIT = 5000;
+
+/**
+ * 線を描く定義のうち、止まらなくなる場合だけを引き受ける。
+ *
+ * 長さが太さより短い線は、縦横を入れ替えて自分を呼び直すことで描かれる。両者がほとんど等しいと、丸め誤差のせいで
+ * 何度入れ替えても「長さが太さより短い」ままになり、素のTurboWarpはスタックがあふれて落ちる。
+ * 入れ替えても見た目の変わらない正方形なので、太さを長さに合わせて1回で描く。
+ */
+const endlessLines = [
+    {hash: '0b0f692d9995db05115d908604ca', widthIndex: 4},
+    {hash: '0fae6223ebadce15e23bb44e7128', widthIndex: 5}
+].map(({hash, widthIndex}) => ({
+    hash,
+    bind: ({procedures}) => (...args) => {
+        let [x1, y1, x2, y2] = args;
+        let width = args[widthIndex];
+        if (
+            typeof x1 !== 'number' || typeof y1 !== 'number' || typeof x2 !== 'number' ||
+            typeof y2 !== 'number' || typeof width !== 'number'
+        ) return false;
+        const lengthOf = () => Math.sqrt(((x2 - x1) * (x2 - x1)) + ((y2 - y1) * (y2 - y1)));
+        const length = lengthOf();
+        if (!(length > 0 && length < width)) return false;
+
+        for (let i = 0; i < FLIP_LIMIT; i++) {
+            const current = lengthOf();
+            if (!(current < width)) return false;
+            const angle = arcTangent(num((x2 - x1) / (y2 - y1))) + (180 * (y2 < y1 ? 0 : 1)) + 90;
+            const x = (x1 + x2) / 2;
+            const y = (y1 + y2) / 2;
+            const offsetX = sine(angle) * (width / 2);
+            const offsetY = cosine(angle) * (width / 2);
+            x1 = x - offsetX;
+            y1 = y - offsetY;
+            x2 = x + offsetX;
+            y2 = y + offsetY;
+            width = current;
+        }
+        const fixed = args.slice();
+        fixed[widthIndex] = length;
+        procedures[0](...fixed);
+        return true;
+    }
+}));
+
+module.exports = [
+    curvePosition, curveEnds, hatchedArc, ...rectangleClips, ...degenerateLineClips, endlessCurve, ...endlessLines
+];
