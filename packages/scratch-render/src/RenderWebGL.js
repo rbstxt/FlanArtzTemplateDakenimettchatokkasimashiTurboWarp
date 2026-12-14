@@ -84,6 +84,9 @@ const colorMatches = (a, b, offset) => (
     (a[2] & 0b11110000) === (b[offset + 2] & 0b11110000)
 );
 
+/** scheduleSkinWarmUp で先に作るテクスチャの合計の上限 (1画素4バイト) */
+const WARM_UP_PIXEL_LIMIT = 32 * 1024 * 1024;
+
 /**
  * Sprite Fencing - The number of pixels a sprite is required to leave remaining
  * onscreen around the edge of the staging area.
@@ -255,6 +258,9 @@ class RenderWebGL extends EventEmitter {
         /** @type {?Array<object>} captureStamps の実行中だけ配列になる */
         this._capturedStamps = null;
 
+        /** @type {Set<SVGSkin>} */
+        this._skinsToWarmUp = new Set();
+
         this.offscreenTouching = false;
 
         this.dirty = true;
@@ -362,6 +368,9 @@ class RenderWebGL extends EventEmitter {
             if (drawable) {
                 drawable.setHighQuality(this.useHighQualityRender);
             }
+        }
+        for (const skin of this._allSkins) {
+            if (skin && skin.needsWarmUp) this.scheduleSkinWarmUp(skin);
         }
     }
 
@@ -2028,6 +2037,27 @@ class RenderWebGL extends EventEmitter {
             if (tasks.length > 0) requestIdleCallback(next);
         };
         requestIdleCallback(next);
+    }
+
+    /**
+     * 最初に描くときに時間がかかるスキンを、手が空いたときに準備させる。描画結果は変わらない。
+     * @param {SVGSkin} skin 準備するスキン
+     */
+    scheduleSkinWarmUp (skin) {
+        if (typeof requestIdleCallback !== 'function') return;
+        this._skinsToWarmUp.add(skin);
+        if (this._skinsToWarmUp.size > 1) return;
+        const next = () => {
+            const [target] = this._skinsToWarmUp;
+            this._skinsToWarmUp.delete(target);
+            if (this._gl.isContextLost()) return;
+            const pixels = this._allSkins.reduce((sum, i) => sum + ((i && i.warmedPixels) || 0), 0);
+            if (this._allSkins[target.id] === target && pixels < WARM_UP_PIXEL_LIMIT) {
+                target.warmUp(100 * (this.useHighQualityRender ? this.canvas.width / this._nativeSize[0] : 1));
+            }
+            if (this._skinsToWarmUp.size > 0) requestIdleCallback(next, {timeout: 1000});
+        };
+        requestIdleCallback(next, {timeout: 1000});
     }
 
     /**

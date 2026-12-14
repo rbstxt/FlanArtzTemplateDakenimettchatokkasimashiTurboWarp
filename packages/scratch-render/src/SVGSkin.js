@@ -55,6 +55,18 @@ class SVGSkin extends Skin {
          * @type {boolean}
          */
         this._fullMIPPending = false;
+
+        /**
+         * 使われる前に用意しておいたMIP。warmUp を参照。
+         * @type {?{level: number, canvas: HTMLCanvasElement, texture: WebGLTexture}}
+         */
+        this._warmMIP = null;
+
+        /**
+         * 画像を埋め込んでいて、最初に描くときに時間がかかるか。
+         * @type {boolean}
+         */
+        this.needsWarmUp = false;
     }
 
     /**
@@ -156,26 +168,45 @@ class SVGSkin extends Skin {
             this._context = this._canvas.getContext('2d');
         }
 
+        const mip = this._drawMIP(this._canvas, this._context, scale);
+        if (mip === null) return super.getTexture();
+
+        // Check if this is the largest MIP created so far. Currently, silhouettes only get scaled up.
+        if (isLargestMIP) {
+            this._silhouetteData.update(this._canvas);
+            this._largestMIPScale = scale;
+        }
+
+        return mip;
+    }
+
+    /**
+     * @param {HTMLCanvasElement} canvas 描画に使うキャンバス
+     * @param {CanvasRenderingContext2D} context そのコンテキスト
+     * @param {number} scale 倍率
+     * @returns {?WebGLTexture} テクスチャ。大きさが0なら null
+     */
+    _drawMIP (canvas, context, scale) {
         const [width, height] = this._size;
-        this._canvas.width = width * scale;
-        this._canvas.height = height * scale;
+        canvas.width = width * scale;
+        canvas.height = height * scale;
         if (
-            this._canvas.width <= 0 ||
-            this._canvas.height <= 0 ||
+            canvas.width <= 0 ||
+            canvas.height <= 0 ||
             // Even if the canvas at the current scale has a nonzero size, the image's dimensions are floored
             // pre-scaling; e.g. if an image has a width of 0.4 and is being rendered at 3x scale, the canvas will have
             // a width of 1, but the image's width will be rounded down to 0 on some browsers (Firefox) prior to being
             // drawn at that scale, resulting in an IndexSizeError if we attempt to draw it.
             this._svgImage.naturalWidth <= 0 ||
             this._svgImage.naturalHeight <= 0
-        ) return super.getTexture();
-        this._context.clearRect(0, 0, this._canvas.width, this._canvas.height);
-        this._context.setTransform(scale, 0, 0, scale, 0, 0);
-        this._context.drawImage(this._svgImage, 0, 0);
+        ) return null;
+        context.clearRect(0, 0, canvas.width, canvas.height);
+        context.setTransform(scale, 0, 0, scale, 0, 0);
+        context.drawImage(this._svgImage, 0, 0);
 
         // TW: Reading image data from <canvas> is very slow and causes animations to stutter,
         // so we just use the canvas directly instead.
-        const textureData = this._canvas;
+        const textureData = canvas;
 
         const textureOptions = {
             auto: false,
@@ -184,15 +215,45 @@ class SVGSkin extends Skin {
             premultiplyAlpha: true
         };
 
-        const mip = twgl.createTexture(this._renderer.gl, textureOptions);
+        return twgl.createTexture(this._renderer.gl, textureOptions);
+    }
 
-        // Check if this is the largest MIP created so far. Currently, silhouettes only get scaled up.
-        if (isLargestMIP) {
-            this._silhouetteData.update(textureData);
+    /**
+     * 画像を埋め込んだSVGは最初に描くときのデコードが遅く、再生中だと数十ミリ秒止まる。
+     * 使いそうな大きさのMIPを先に作っておき、実際に使うときに createMIP と同じ扱いで引き渡す。
+     * @param {number} scale 使いそうな倍率 (100 = 等倍)
+     */
+    warmUp (scale) {
+        if (!this._svgImageLoaded) return;
+        const level = this._levelFor([scale, scale]);
+        if (this._warmMIP !== null && this._warmMIP.level === level) return;
+        this._discardWarmMIP();
+        if (this._scaledMIPs[level]) return;
+        const canvas = document.createElement('canvas');
+        const texture = this._drawMIP(canvas, canvas.getContext('2d'), Math.pow(2, level - INDEX_OFFSET));
+        if (texture !== null) this._warmMIP = {level, canvas, texture};
+    }
+
+    /** @type {number} 用意したまま使われていないMIPの画素数 */
+    get warmedPixels () {
+        return this._warmMIP === null ? 0 : this._warmMIP.canvas.width * this._warmMIP.canvas.height;
+    }
+
+    _discardWarmMIP () {
+        if (this._warmMIP === null) return;
+        this._renderer.gl.deleteTexture(this._warmMIP.texture);
+        this._warmMIP = null;
+    }
+
+    _useWarmMIP () {
+        const {level, canvas, texture} = this._warmMIP;
+        this._warmMIP = null;
+        const scale = Math.pow(2, level - INDEX_OFFSET);
+        if (this._largestMIPScale < scale) {
+            this._silhouetteData.update(canvas);
             this._largestMIPScale = scale;
         }
-
-        return mip;
+        return texture;
     }
 
     updateSilhouette (scale = [100, 100]) {
@@ -206,6 +267,23 @@ class SVGSkin extends Skin {
      * @return {WebGLTexture} The GL texture representation of this skin when drawing at the given scale.
      */
     getTexture (scale) {
+        const mipLevel = this._levelFor(scale);
+
+        if (this._svgImageLoaded && !this._scaledMIPs[mipLevel]) {
+            this._scaledMIPs[mipLevel] = this._warmMIP !== null && this._warmMIP.level === mipLevel ?
+                this._useWarmMIP() :
+                // Can't use bitwise stuff here because we need to handle negative exponents
+                this.createMIP(Math.pow(2, mipLevel - INDEX_OFFSET));
+        }
+
+        return this._scaledMIPs[mipLevel] || super.getTexture();
+    }
+
+    /**
+     * @param {Array<number>} scale - The scaling factors to be used, each in the [0,100] range.
+     * @returns {number} その倍率で使うMIPの番号
+     */
+    _levelFor (scale) {
         // The texture only ever gets uniform scale. Take the larger of the two axes.
         const scaleMax = scale ? Math.max(Math.abs(scale[0]), Math.abs(scale[1])) : 100;
         const requestedScale = Math.min(scaleMax / 100, this._maxTextureScale);
@@ -214,15 +292,7 @@ class SVGSkin extends Skin {
         // the "2x" texture at (1, 2] scale, the "4x" texture at (2, 4] scale, etc.
         // This means that one texture pixel will always be between 0.5x and 1x the size of one rendered pixel,
         // but never bigger than one rendered pixel--this prevents blurriness from blowing up the texture too much.
-        const mipLevel = Math.max(Math.ceil(Math.log2(requestedScale)) + INDEX_OFFSET, 0);
-        // Can't use bitwise stuff here because we need to handle negative exponents
-        const mipScale = Math.pow(2, mipLevel - INDEX_OFFSET);
-
-        if (this._svgImageLoaded && !this._scaledMIPs[mipLevel]) {
-            this._scaledMIPs[mipLevel] = this.createMIP(mipScale);
-        }
-
-        return this._scaledMIPs[mipLevel] || super.getTexture();
+        return Math.max(Math.ceil(Math.log2(requestedScale)) + INDEX_OFFSET, 0);
     }
 
     /**
@@ -231,6 +301,7 @@ class SVGSkin extends Skin {
     resetMIPs () {
         this._scaledMIPs.forEach(oldMIP => this._renderer.gl.deleteTexture(oldMIP));
         this._scaledMIPs.length = 0;
+        this._discardWarmMIP();
         this._fullMIPPending = false;
         this._largestMIPScale = 0;
     }
@@ -284,6 +355,8 @@ class SVGSkin extends Skin {
             this._svgImageLoaded = true;
 
             this.emitWasAltered();
+            this.needsWarmUp = svgText.includes('<image');
+            if (this.needsWarmUp) this._renderer.scheduleSkinWarmUp(this);
         };
 
         this._svgImage.src = `data:image/svg+xml;utf8,${encodeURIComponent(svgText)}`;

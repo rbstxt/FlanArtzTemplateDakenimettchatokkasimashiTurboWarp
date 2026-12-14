@@ -37,6 +37,60 @@ const parseCurve = text => {
     return points;
 };
 
+/** evaluateCurve の結果 */
+const curve = {x: 0, y: 0, angle: 0};
+
+/**
+ * 曲線上の位置と向きを求めて curve に入れる。
+ * @param {Float64Array} p 制御点
+ * @param {number} start 開始時刻
+ * @param {number} end 終了時刻
+ * @param {number} time 時刻 (範囲内)
+ * @param {number} flipX 1なら左右反転
+ * @param {number} flipY 1なら上下反転
+ * @returns {boolean} 有限な値になったか
+ */
+const evaluateCurve = (p, start, end, time, flipX, flipY) => {
+    const segments = ((p.length / 2) - 1) / 3;
+    const step = (end - start) / segments;
+    let i = 0;
+    let index = 0;
+    while (index < segments - 1 && time > start + ((1 + index) * step)) {
+        i += 6;
+        index++;
+    }
+    const u = (time - (start + (index * step))) / step;
+    const signX = (flipX * -2) + 1;
+    const signY = (flipY * -2) + 1;
+
+    const cubicX = p[i + 6] + ((3 * (p[i + 2] - p[i + 4])) - p[i]);
+    const cubicY = p[i + 7] + ((3 * (p[i + 3] - p[i + 5])) - p[i + 1]);
+    const squareX = p[i] + ((-2 * p[i + 2]) + p[i + 4]);
+    const squareY = p[i + 1] + ((-2 * p[i + 3]) + p[i + 5]);
+    const linearX = p[i] - p[i + 2];
+    const linearY = p[i + 1] - p[i + 3];
+
+    const x = signX * ((((cubicX * u) * u) * u) + ((((3 * squareX) * u) * u) + (((-3 * linearX) * u) + p[i])));
+    const y = signY * ((((cubicY * u) * u) * u) + ((((3 * squareY) * u) * u) + (((-3 * linearY) * u) + p[i + 1])));
+    let dx = (((3 * cubicX) * u) * u) + (((6 * squareX) * u) + (-3 * linearX));
+    let dy = (((3 * cubicY) * u) * u) + (((6 * squareY) * u) + (-3 * linearY));
+    if (dx === 0 && dy === 0) {
+        dx = ((6 * cubicX) * u) + (6 * squareX);
+        dy = ((6 * cubicY) * u) + (6 * squareY);
+        if (dx === 0 && dy === 0) {
+            dx = 6 * cubicX;
+            dy = 6 * cubicY;
+        }
+    }
+    // 元のスクリプトは最後の区間とそれ以外で係数が違う (-2 と -22)
+    const signTurn = index < segments - 1 ? (flipX * -22) + 1 : signX;
+    curve.x = x;
+    curve.y = y;
+    curve.angle = ((Math.atan(num((signY * dy) / (signX * dx))) * 180) / Math.PI) +
+        (180 * (signTurn * dx < 0 ? 1 : 0));
+    return isFiniteNumber(x + y + dx + dy);
+};
+
 /**
  * 時刻から、曲線上の位置と向きを求めてリストに [x, y, 向き] を入れる
  */
@@ -50,47 +104,57 @@ const curvePosition = {
                 !isFiniteNumber(start) || !isFiniteNumber(end) || !isFiniteNumber(time) || start === end
             ) return false;
             if (time < start || time > end) return true;
-            const p = parseCurve(`${data}`);
-            if (p === null) return false;
+            const points = parseCurve(`${data}`);
+            if (points === null || !evaluateCurve(points, start, end, time, num(flipX), num(flipY))) return false;
+            setList(output, [curve.x, curve.y, curve.angle]);
+            return true;
+        };
+    }
+};
 
-            const segments = ((p.length / 2) - 1) / 3;
-            const step = (end - start) / segments;
-            let i = 0;
-            let index = 0;
-            while (index < segments - 1 && time > start + ((1 + index) * step)) {
-                i += 6;
-                index++;
+const CURVE_STEPS = 10001;
+let curveTimes = null;
+
+/**
+ * 曲線を1万等分してたどり、両端から線の太さの半分だけ離れる時刻を探す
+ */
+const curveEnds = {
+    hash: '0bf44d51b2cb091f74490e8d59a4',
+    bind ({lists}) {
+        const [output, position] = lists;
+        return (data, thickness) => {
+            const points = parseCurve(`${data}`);
+            const radius = num(thickness) / 2;
+            if (points === null || !isFiniteNumber(radius)) return false;
+
+            if (curveTimes === null) {
+                // 元と同じく足し算を繰り返す。誤差も同じように積もる
+                curveTimes = new Float64Array(CURVE_STEPS + 1);
+                for (let i = 0; i < CURVE_STEPS; i++) curveTimes[i + 1] = curveTimes[i] + 0.0001;
             }
-            const u = (time - (start + (index * step))) / step;
-            const signX = (num(flipX) * -2) + 1;
-            const signY = (num(flipY) * -2) + 1;
 
-            const cubicX = p[i + 6] + ((3 * (p[i + 2] - p[i + 4])) - p[i]);
-            const cubicY = p[i + 7] + ((3 * (p[i + 3] - p[i + 5])) - p[i + 1]);
-            const squareX = p[i] + ((-2 * p[i + 2]) + p[i + 4]);
-            const squareY = p[i + 1] + ((-2 * p[i + 3]) + p[i + 5]);
-            const linearX = p[i] - p[i + 2];
-            const linearY = p[i + 1] - p[i + 3];
-
-            const x = signX * ((((cubicX * u) * u) * u) + ((((3 * squareX) * u) * u) + (((-3 * linearX) * u) + p[i])));
-            const y = signY *
-                ((((cubicY * u) * u) * u) + ((((3 * squareY) * u) * u) + (((-3 * linearY) * u) + p[i + 1])));
-            let dx = (((3 * cubicX) * u) * u) + (((6 * squareX) * u) + (-3 * linearX));
-            let dy = (((3 * cubicY) * u) * u) + (((6 * squareY) * u) + (-3 * linearY));
-            if (dx === 0 && dy === 0) {
-                dx = ((6 * cubicX) * u) + (6 * squareX);
-                dy = ((6 * cubicY) * u) + (6 * squareY);
-                if (dx === 0 && dy === 0) {
-                    dx = 6 * cubicX;
-                    dy = 6 * cubicY;
+            const startX = points[0];
+            const startY = points[1];
+            const endX = points[points.length - 2];
+            const endY = points[points.length - 1];
+            const found = [];
+            for (let i = 0; i < CURVE_STEPS; i++) {
+                // 範囲外の時刻では位置は変わらない
+                if (curveTimes[i] <= 1 && !evaluateCurve(points, 0, 1, curveTimes[i], 0, 0)) return false;
+                if (found.length === 0) {
+                    const dx = curve.x - startX;
+                    const dy = curve.y - startY;
+                    if (Math.sqrt((dx * dx) + (dy * dy)) > radius) found.push(curveTimes[i + 1]);
+                }
+                if (found.length === 1) {
+                    const dx = curve.x - endX;
+                    const dy = curve.y - endY;
+                    if (Math.sqrt((dx * dx) + (dy * dy)) < radius) found.push(curveTimes[i + 1]);
                 }
             }
-            // 元のスクリプトは最後の区間とそれ以外で係数が違う (-2 と -22)
-            const signTurn = index < segments - 1 ? (num(flipX) * -22) + 1 : signX;
-            const angle = ((Math.atan(num((signY * dy) / (signX * dx))) * 180) / Math.PI) +
-                (180 * (signTurn * dx < 0 ? 1 : 0));
-            if (!isFiniteNumber(x + y + dx + dy)) return false;
-            setList(output, [x, y, angle]);
+            if (found.length < 2) found.push(curveTimes[CURVE_STEPS]);
+            setList(position, [curve.x, curve.y, curve.angle]);
+            setList(output, [(points.length - 2) / 6, ...found]);
             return true;
         };
     }
@@ -517,4 +581,4 @@ const rectangleClips = ['096918cbb7c0ac19e806fbb6fbc4', '1fa854c88daace0ac7669f5
     bind: bindRectangleClip
 }));
 
-module.exports = [curvePosition, hatchedArc, ...rectangleClips];
+module.exports = [curvePosition, curveEnds, hatchedArc, ...rectangleClips];
