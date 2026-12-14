@@ -1,7 +1,7 @@
 {
-  "short_name": "TurboWarp",
-  "name": "TurboWarp",
-  "description": "Mod of Scratch 3 with a compiler, dark mode, and more features.",
+  "short_name": "FlanArtzTW",
+  "name": "FlanArtzTemplateDakenimettchatokkasimashiTurboWarp",
+  "description": "TurboWarp fork tuned for one very heavy Scratch intro template.",
   "icons": [
     {
       "src": "images/192.png",
