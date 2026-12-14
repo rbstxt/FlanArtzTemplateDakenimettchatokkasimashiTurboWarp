@@ -79,4 +79,76 @@ const open = async options => {
     });
 };
 
-module.exports = {open, VirtualMachine, Renderer, ScratchStorage};
+/**
+ * プロジェクトを緑の旗から普通に実行する。時計と乱数を固定するので、2つの実装を同じ条件で比べられる。
+ * @param {object} options 設定 (data, width, height, hqpen, answers, kernels)
+ * @returns {Promise<object>} 操作用のオブジェクト
+ */
+const run = async options => {
+    if (settings) settings.enabled = options.kernels;
+    const canvas = document.createElement('canvas');
+    document.body.appendChild(canvas);
+    const renderer = new Renderer(canvas);
+    renderer.resize(options.width, options.height);
+    const vm = new VirtualMachine();
+    vm.attachStorage(new ScratchStorage());
+    vm.attachRenderer(renderer);
+    vm.attachV2BitmapAdapter(new BitmapAdapter());
+    vm.setCompilerOptions({enabled: true, warpTimer: false});
+    vm.setTurboMode(false);
+    await vm.loadProject(options.data);
+    if (options.hqpen !== null) renderer.setUseHighQualityRender(options.hqpen);
+    const answers = options.answers.slice();
+    vm.runtime.on('QUESTION', question => {
+        if (question !== null) {
+            Promise.resolve().then(() => vm.runtime.emit('ANSWER', answers.length > 0 ? answers.shift() : 'a'));
+        }
+    });
+    await new Promise(resolve => setTimeout(resolve, 1000));
+
+    const real = {now: Date.now, performanceNow: performance.now, random: Math.random};
+    let clock = 1.7e12;
+    const deterministic = fn => {
+        // 時計が止まったままだと終わらないループがあるので、読まれるたびに少しだけ進める
+        Date.now = () => Math.floor(clock += 0.002);
+        performance.now = () => (clock += 0.002) - 1.7e12;
+        Math.random = random;
+        try {
+            return fn();
+        } finally {
+            Date.now = real.now;
+            performance.now = real.performanceNow;
+            Math.random = real.random;
+        }
+    };
+    const random = harness.seededRandom(1);
+    let frame = 0;
+    deterministic(() => vm.greenFlag());
+    return {
+        vm,
+        renderer,
+        settings,
+        step () {
+            frame++;
+            clock = 1.7e12 + (frame * 1000 / 30);
+            deterministic(() => vm.runtime._step());
+        },
+        screenPixels () {
+            renderer.dirty = true;
+            renderer.draw();
+            const gl = renderer.gl;
+            const pixels = new Uint8Array(canvas.width * canvas.height * 4);
+            gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+            return {width: canvas.width, height: canvas.height, pixels};
+        },
+        state () {
+            return vm.runtime.targets.map(t => [
+                t.getName(), t.x, t.y, t.size, t.direction, t.currentCostume, t.visible,
+                ...Object.values(t.effects),
+                ...Object.values(t.variables).map(v => (Array.isArray(v.value) ? v.value.join('\n') : String(v.value)))
+            ].join('\u0001'));
+        }
+    };
+};
+
+module.exports = {open, run, VirtualMachine, Renderer, ScratchStorage};

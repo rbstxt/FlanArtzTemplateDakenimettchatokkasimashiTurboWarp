@@ -1,6 +1,8 @@
 // 実ブラウザ (GPU) で素のTurboWarpとこのフォークを比べる、または時間を測る。
 //
 //   node tools/browser/run.js compare <project.sb3> key=value ...
+//   node tools/browser/run.js project <project.sb3> frames=300 every=10 answers=a,b hqpen=0/1
+//                                                                任意のプロジェクトを緑の旗から実行して比べる
 //   node tools/browser/run.js bench <project.sb3> key=value ...   1フレームの処理時間
 //   node tools/browser/run.js play <project.sb3> key=value ...    実時間で再生したときのFPS
 //
@@ -59,7 +61,7 @@ const setup = async o => {
         height: +o.height,
         hqpen: o.hqpen === '1',
         fencing: o.fencing !== '0',
-        softwareCanvas: o.mode === 'compare'
+        softwareCanvas: o.mode === 'compare' || o.mode === 'project'
     };
     window.open_ = (bundle, kernels) => window[bundle].open(Object.assign({data: data.slice(0), kernels}, common));
     window.difference = (a, b) => {
@@ -141,6 +143,60 @@ const main = async () => {
         const settings = await page.evaluate(() => window.b.settings);
         console.log(`${JSON.stringify(options)}\n${frames}フレーム, 描かれた画素 ${painted}, 不一致 ${total}, ` +
             `カーネル 採用 ${settings.accepted} / 辞退 ${settings.declined}`);
+    } else if (mode === 'project') {
+        const given = Object.fromEntries(rest.map(i => i.split('=')));
+        const result = await page.evaluate(async o => {
+            const data = await (await fetch('project.sb3')).arrayBuffer();
+            const fixCanvas = () => {
+                const getContext = HTMLCanvasElement.prototype.getContext;
+                HTMLCanvasElement.prototype.getContext = function (type, settings) {
+                    return getContext.call(this, type,
+                        type === '2d' ? Object.assign({willReadFrequently: true}, settings) : settings);
+                };
+            };
+            fixCanvas();
+            const open = (bundle, kernels) => window[bundle].run({
+                data: data.slice(0), kernels, width: +o.width, height: +o.height,
+                hqpen: o.hqpen ? o.hqpen === '1' : null, answers: (o.answers || '').split(',').filter(Boolean)
+            });
+            const a = await open(o.reference || 'Stock', false);
+            const b = await open('Fork', true);
+            const list = [];
+            let pixels = 0;
+            let drawn = 0;
+            const frames = +(o.frames || 300);
+            const every = +(o.every || 10);
+            const times = [0, 0];
+            for (let i = 1; i <= frames; i++) {
+                [a, b].forEach((project, index) => {
+                    const start = performance.now();
+                    project.step();
+                    project.renderer.draw();
+                    times[index] += performance.now() - start;
+                });
+                // 質問への回答などの非同期処理を進める
+                await new Promise(resolve => setTimeout(resolve, 0));
+                if (i % every !== 0) continue;
+                const x = a.screenPixels();
+                const difference = window.difference(x, b.screenPixels());
+                const stateA = a.state();
+                const stateB = b.state();
+                const states = stateA.length === stateB.length ?
+                    stateA.filter((v, index) => v !== stateB[index]).map(v => v.split('\u0001')[0]) : ['数が違う'];
+                pixels += x.width * x.height;
+                const colors = new Set(new Uint32Array(x.pixels.buffer)).size;
+                drawn = Math.max(drawn, colors);
+                if (difference.count || states.length) list.push({frame: i, difference, states});
+            }
+            return {list, pixels, drawn, times: times.map(i => (i / frames).toFixed(1)),
+                settings: window.Fork.settings || b.settings};
+        }, Object.assign({width: '480', height: '360'}, given));
+        for (const i of result.list.slice(0, 6)) console.log(JSON.stringify(i));
+        const count = result.list.reduce((sum, i) => sum + i.difference.count, 0);
+        failed = result.list.length > 0;
+        console.log(`${failed ? '不一致' : '一致'} ${path.basename(file)}: 比べた画素 ${result.pixels}, 違う画素 ${count}, ` +
+            `最大の色数 ${result.drawn}, 1フレーム ${result.times.join(' / ')}ms, ` +
+            `カーネル 採用 ${result.settings.accepted} / 辞退 ${result.settings.declined}`);
     } else if (mode === 'bench') {
         const profiler = process.env.PROFILE && await page.context().newCDPSession(page);
         if (profiler) {

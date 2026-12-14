@@ -95,4 +95,4 @@ const open = async ({VirtualMachine, jsexecute, settings}, {data, prepare, kerne
     };
 };
 
-module.exports = {open};
+module.exports = {open, seededRandom};
